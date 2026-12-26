@@ -2,7 +2,7 @@
 
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
-import { MapContainer, Marker, Popup, TileLayer } from 'react-leaflet';
+import { useEffect, useRef } from 'react';
 import {
   getClientLocationFreshness,
   type AmbulanceWithLocation,
@@ -19,7 +19,11 @@ const FRESHNESS_HEX: Record<LocationFreshness, string> = {
   NO_SIGNAL: '#6b7280',
 };
 
-function createAmbulanceMarkerIcon(callSign: string, freshness: LocationFreshness, isSimulated: boolean) {
+function createAmbulanceMarkerIcon(
+  callSign: string,
+  freshness: LocationFreshness,
+  isSimulated: boolean,
+) {
   const color = FRESHNESS_HEX[freshness];
   const simTag = isSimulated ? ' (SIM)' : '';
   return L.divIcon({
@@ -40,64 +44,103 @@ function createAmbulanceMarkerIcon(callSign: string, freshness: LocationFreshnes
   });
 }
 
+function buildPopupHtml(amb: AmbulanceWithLocation, freshness: LocationFreshness, ageSeconds: number | null) {
+  const loc = amb.currentLocation!;
+  const isSim = loc.isSimulated || amb.isSimulated;
+  return `
+    <div style="min-width:190px;font-size:12px;line-height:1.5;">
+      <strong>${amb.callSign} (${amb.ambulanceType})</strong>
+      ${isSim ? '<div style="color:#b45309;font-weight:700;">SIMULATED GPS DATA</div>' : ''}
+      <div>Status: ${amb.status}</div>
+      <div>
+        Signal: <strong>${freshness}</strong>${ageSeconds !== null ? ` (${ageSeconds}s ago)` : ''}
+      </div>
+      <div>Source: ${loc.source}</div>
+      <div>Coords: ${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}</div>
+      <div>
+        Speed: ${loc.speedKmh !== null ? `${loc.speedKmh} km/h` : 'N/A'} |
+        Accuracy: ${loc.accuracyMeters !== null ? `${Math.round(loc.accuracyMeters)}m` : 'N/A'}
+      </div>
+      <div>Updated: ${new Date(loc.recordedAt).toLocaleTimeString()}</div>
+    </div>
+  `;
+}
+
 interface ControlRoomLeafletMapProps {
   ambulances: AmbulanceWithLocation[];
 }
 
 export function ControlRoomLeafletMap({ ambulances }: ControlRoomLeafletMapProps) {
-  const positioned = ambulances.filter((amb) => amb.currentLocation !== null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
 
-  const center: [number, number] =
-    positioned.length > 0 && positioned[0].currentLocation
-      ? [positioned[0].currentLocation.latitude, positioned[0].currentLocation.longitude]
-      : [12.9716, 77.5946];
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    // Guard against React 18 StrictMode / Fast Refresh leftover Leaflet ID on the DOM node.
+    if ((container as HTMLDivElement & { _leaflet_id?: number })._leaflet_id) {
+      delete (container as HTMLDivElement & { _leaflet_id?: number })._leaflet_id;
+    }
+
+    const map = L.map(container, {
+      center: [12.9716, 77.5946],
+      zoom: 12,
+      scrollWheelZoom: true,
+    });
+
+    L.tileLayer(OSM_TILE_URL, {
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    }).addTo(map);
+
+    const markersLayer = L.layerGroup().addTo(map);
+    mapRef.current = map;
+    markersLayerRef.current = markersLayer;
+
+    return () => {
+      markersLayer.clearLayers();
+      map.remove();
+      mapRef.current = null;
+      markersLayerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const markersLayer = markersLayerRef.current;
+    if (!map || !markersLayer) return;
+
+    markersLayer.clearLayers();
+
+    const positioned = ambulances.filter((amb) => amb.currentLocation !== null);
+    if (positioned.length > 0 && positioned[0].currentLocation) {
+      map.setView(
+        [positioned[0].currentLocation.latitude, positioned[0].currentLocation.longitude],
+        map.getZoom(),
+      );
+    }
+
+    for (const amb of positioned) {
+      const loc = amb.currentLocation!;
+      const { freshness, ageSeconds } = getClientLocationFreshness(loc.recordedAt);
+      const icon = createAmbulanceMarkerIcon(
+        amb.callSign,
+        freshness,
+        loc.isSimulated || amb.isSimulated,
+      );
+
+      L.marker([loc.latitude, loc.longitude], { icon })
+        .bindPopup(buildPopupHtml(amb, freshness, ageSeconds))
+        .addTo(markersLayer);
+    }
+  }, [ambulances]);
 
   return (
-    <MapContainer
-      center={center}
-      zoom={12}
+    <div
+      ref={containerRef}
       style={{ height: '520px', width: '100%', borderRadius: '0.5rem' }}
-      scrollWheelZoom
-    >
-      <TileLayer
-        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-        url={OSM_TILE_URL}
-      />
-
-      {positioned.map((amb) => {
-        const loc = amb.currentLocation!;
-        const { freshness, ageSeconds } = getClientLocationFreshness(loc.recordedAt);
-        const icon = createAmbulanceMarkerIcon(amb.callSign, freshness, loc.isSimulated || amb.isSimulated);
-
-        return (
-          <Marker key={amb.id} position={[loc.latitude, loc.longitude]} icon={icon}>
-            <Popup>
-              <div style={{ minWidth: '190px', fontSize: '12px', lineHeight: 1.5 }}>
-                <strong>
-                  {amb.callSign} ({amb.ambulanceType})
-                </strong>
-                {(loc.isSimulated || amb.isSimulated) && (
-                  <div style={{ color: '#b45309', fontWeight: 700 }}>SIMULATED GPS DATA</div>
-                )}
-                <div>Status: {amb.status}</div>
-                <div>
-                  Signal: <strong>{freshness}</strong>
-                  {ageSeconds !== null ? ` (${ageSeconds}s ago)` : ''}
-                </div>
-                <div>Source: {loc.source}</div>
-                <div>
-                  Coords: {loc.latitude.toFixed(5)}, {loc.longitude.toFixed(5)}
-                </div>
-                <div>
-                  Speed: {loc.speedKmh !== null ? `${loc.speedKmh} km/h` : 'N/A'} | Accuracy:{' '}
-                  {loc.accuracyMeters !== null ? `${Math.round(loc.accuracyMeters)}m` : 'N/A'}
-                </div>
-                <div>Updated: {new Date(loc.recordedAt).toLocaleTimeString()}</div>
-              </div>
-            </Popup>
-          </Marker>
-        );
-      })}
-    </MapContainer>
+    />
   );
 }

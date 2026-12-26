@@ -16,6 +16,7 @@ interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<AuthUser>;
+  demoLogin: (roleCode: RoleCode) => Promise<AuthUser>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   hasAnyRole: (roles: readonly RoleCode[]) => boolean;
@@ -48,6 +49,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return authenticated;
   }, []);
 
+  const demoLogin = useCallback(async (roleCode: RoleCode): Promise<AuthUser> => {
+    const authenticated = await authService.demoLogin(roleCode);
+    setUser(authenticated);
+    return authenticated;
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       await authService.logout();
@@ -64,7 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refreshUser, hasAnyRole }}>
+    <AuthContext.Provider value={{ user, loading, login, demoLogin, logout, refreshUser, hasAnyRole }}>
       {children}
     </AuthContext.Provider>
   );

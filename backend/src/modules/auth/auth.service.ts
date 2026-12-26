@@ -1,11 +1,18 @@
+import { randomBytes } from 'node:crypto';
 import type { Pool } from 'pg';
 import { withTransaction } from '../../db/pool';
 import { AppError } from '../../errors/AppError';
 import type { AuditService } from '../audit/audit.service';
 import { stripPasswordHash, type UsersRepository } from '../users/users.repository';
-import { getPermissionsForRoles } from '../users/users.types';
+import { getPermissionsForRoles, type RoleCode } from '../users/users.types';
 import type { AuthRepository } from './auth.repository';
-import type { AuthSessionResult, ChangePasswordInput, LoginInput, RequestMeta } from './auth.types';
+import type {
+  AuthSessionResult,
+  ChangePasswordInput,
+  DemoLoginInput,
+  LoginInput,
+  RequestMeta,
+} from './auth.types';
 import { hashPassword, verifyPassword } from './password';
 import {
   ACCESS_TOKEN_TTL_SECONDS,
@@ -21,9 +28,37 @@ export interface AuthServiceOptions {
   authRepo: AuthRepository;
   auditService: AuditService;
   jwtAccessSecret: string;
+  isProduction?: boolean;
   accessTokenTtlSeconds?: number;
   refreshTokenTtlSeconds?: number;
 }
+
+const DEMO_ACCOUNTS: Record<RoleCode, { email: string; fullName: string }> = {
+  CONTROL_ROOM_OPERATOR: {
+    email: 'demo-control-room@demo.rescuechain.local',
+    fullName: 'Demo Control Room Operator',
+  },
+  EMERGENCY_COORDINATOR: {
+    email: 'demo-coordinator@demo.rescuechain.local',
+    fullName: 'Demo Emergency Coordinator',
+  },
+  AMBULANCE_DRIVER: {
+    email: 'demo-driver@demo.rescuechain.local',
+    fullName: 'Demo Ambulance Driver',
+  },
+  MEDICAL_STAFF: {
+    email: 'demo-medical@demo.rescuechain.local',
+    fullName: 'Demo Medical Staff',
+  },
+  HOSPITAL_REPRESENTATIVE: {
+    email: 'demo-hospital@demo.rescuechain.local',
+    fullName: 'Demo Hospital Representative',
+  },
+  ADMIN: {
+    email: 'demo-admin@demo.rescuechain.local',
+    fullName: 'Demo System Administrator',
+  },
+};
 
 export class AuthService {
   private readonly accessTtl: number;
@@ -117,6 +152,105 @@ export class AuthService {
         client,
       );
     });
+
+    const accessToken = signAccessToken(
+      {
+        sub: user.id,
+        email: user.email,
+        roles: user.roles,
+        hospitalId: user.hospitalId,
+        canAuthorClinicalRequirements: user.canAuthorClinicalRequirements,
+      },
+      this.opts.jwtAccessSecret,
+      this.accessTtl,
+    );
+
+    return {
+      user: {
+        ...stripPasswordHash(user),
+        permissions: getPermissionsForRoles(user.roles),
+      },
+      accessToken,
+      refreshToken: rawRefreshToken,
+    };
+  }
+
+  async demoLogin(input: DemoLoginInput, meta: RequestMeta): Promise<AuthSessionResult> {
+    if (this.opts.isProduction) {
+      throw AppError.forbidden('One-click demo sign in is disabled in production', 'DEMO_LOGIN_DISABLED');
+    }
+
+    const demoProfile = DEMO_ACCOUNTS[input.roleCode];
+    const matchedRoles = await this.opts.usersRepo.findRolesByCodes([input.roleCode]);
+    const role = matchedRoles[0];
+    if (!role) {
+      throw AppError.badRequest('Selected role is invalid', 'INVALID_ROLE');
+    }
+
+    let existing = await this.opts.usersRepo.findByEmail(demoProfile.email);
+    if (existing && !existing.isActive) {
+      throw AppError.forbidden('Demo account is deactivated', 'ACCOUNT_INACTIVE');
+    }
+
+    const rawRefreshToken = generateRefreshToken();
+    const refreshTokenHash = hashRefreshToken(rawRefreshToken);
+    const expiresAt = new Date(Date.now() + this.refreshTtl * 1000);
+
+    const userId = await withTransaction(this.opts.pool, async (client) => {
+      let targetUserId = existing?.id;
+
+      if (!targetUserId) {
+        const randomPasswordHash = await hashPassword(randomBytes(32).toString('hex'));
+        targetUserId = await this.opts.usersRepo.insertUser(
+          {
+            email: demoProfile.email,
+            passwordHash: randomPasswordHash,
+            fullName: demoProfile.fullName,
+            phone: null,
+            hospitalId: null,
+            mustChangePassword: false,
+          },
+          client,
+        );
+        await this.opts.usersRepo.replaceUserRoles(targetUserId, [role.id], targetUserId, client);
+      }
+
+      await this.opts.authRepo.createRefreshToken(
+        {
+          userId: targetUserId,
+          tokenHash: refreshTokenHash,
+          expiresAt,
+          userAgent: meta.userAgent,
+          ipAddress: meta.ipAddress,
+        },
+        client,
+      );
+
+      await this.opts.usersRepo.updateLastLogin(targetUserId, client);
+
+      await this.opts.auditService.record(
+        {
+          requestId: meta.requestId,
+          actorUserId: targetUserId,
+          actorRoles: [role.code],
+          action: 'AUTH_DEMO_LOGIN',
+          entityType: 'auth',
+          entityId: targetUserId,
+          outcome: 'SUCCESS',
+          metadata: { roleCode: role.code },
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+        },
+        client,
+      );
+
+      return targetUserId;
+    });
+
+    const user = await this.opts.usersRepo.findById(userId);
+    if (!user) {
+      throw new Error('Failed to load demo user');
+    }
 
     const accessToken = signAccessToken(
       {

@@ -4,7 +4,11 @@ import { validateRequest } from '../../middleware/validate';
 import type { ApiErrorResponse } from '../../types/api';
 import { asyncHandler } from '../../utils/asyncHandler';
 import type { AuthController } from './auth.controller';
-import { changePasswordBodySchema, loginBodySchema } from './auth.schema';
+import {
+  changePasswordBodySchema,
+  demoLoginBodySchema,
+  loginBodySchema,
+} from './auth.schema';
 
 function createAuthRateLimiter(maxRequests: number): RequestHandler {
   return rateLimit({
@@ -34,6 +38,7 @@ export function createAuthRouter(
   const router = Router();
 
   const loginLimiter = createAuthRateLimiter(15);
+  const demoLoginLimiter = createAuthRateLimiter(30);
   const refreshLimiter = createAuthRateLimiter(30);
 
   router.post(
@@ -41,6 +46,13 @@ export function createAuthRouter(
     loginLimiter,
     validateRequest({ body: loginBodySchema }),
     asyncHandler(controller.login),
+  );
+
+  router.post(
+    '/demo-login',
+    demoLoginLimiter,
+    validateRequest({ body: demoLoginBodySchema }),
+    asyncHandler(controller.demoLogin),
   );
 
   router.post('/refresh', refreshLimiter, asyncHandler(controller.refresh));

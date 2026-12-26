@@ -1,7 +1,8 @@
+
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import dotenv from 'dotenv';
-import { Pool } from 'pg';
+import { getEnv } from '../config/env';
+import { createDbPool } from './pool';
 import {
   getAppliedMigrations,
   loadMigrations,
@@ -9,28 +10,27 @@ import {
   runMigrationsUp,
 } from './migrate';
 
-dotenv.config();
-
 type CliAction = 'up' | 'down' | 'down:all' | 'status' | 'seed' | 'reset';
 
-function getDatabaseUrl(): string {
-  const url = process.env.DATABASE_URL;
-  if (!url) {
-    throw new Error('DATABASE_URL environment variable is required.');
-  }
-  return url;
-}
+async function runSeed(
+  pool: ReturnType<typeof createDbPool>,
+): Promise<void> {
+  const seedFile = path.resolve(
+    __dirname,
+    '../../seeds/001_synthetic_prototype_data.sql',
+  );
 
-async function runSeed(pool: Pool): Promise<void> {
-  const seedFile = path.resolve(__dirname, '../../seeds/001_synthetic_prototype_data.sql');
   const sql = await readFile(seedFile, 'utf8');
-
   const client = await pool.connect();
+
   try {
     await client.query('BEGIN');
     await client.query(sql);
     await client.query('COMMIT');
-    process.stdout.write('Synthetic prototype seed applied successfully.\n');
+
+    process.stdout.write(
+      'Synthetic prototype seed applied successfully.\n',
+    );
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -40,12 +40,15 @@ async function runSeed(pool: Pool): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  const env = getEnv();
   const action = (process.argv[2] ?? 'status') as CliAction;
-  const pool = new Pool({ connectionString: getDatabaseUrl() });
+
+  const pool = createDbPool(env);
 
   try {
     if (action === 'up') {
       const applied = await runMigrationsUp(pool);
+
       process.stdout.write(
         applied.length > 0
           ? `Applied ${applied.length} migration(s):\n${applied.map((v) => `  + ${v}`).join('\n')}\n`
@@ -56,6 +59,7 @@ async function main(): Promise<void> {
 
     if (action === 'down') {
       const rolled = await rollbackMigrations(pool, { steps: 1 });
+
       process.stdout.write(
         rolled.length > 0
           ? `Rolled back:\n${rolled.map((v) => `  - ${v}`).join('\n')}\n`
@@ -65,11 +69,17 @@ async function main(): Promise<void> {
     }
 
     if (action === 'down:all') {
-      if (process.env.NODE_ENV === 'production') {
-        throw new Error('Refusing to run down:all in production environment.');
+      if (env.NODE_ENV === 'production') {
+        throw new Error(
+          'Refusing to run down:all in production environment.',
+        );
       }
+
       const rolled = await rollbackMigrations(pool, { all: true });
-      process.stdout.write(`Rolled back ${rolled.length} migration(s).\n`);
+
+      process.stdout.write(
+        `Rolled back ${rolled.length} migration(s).\n`,
+      );
       return;
     }
 
@@ -77,39 +87,58 @@ async function main(): Promise<void> {
       const available = await loadMigrations();
       const applied = await getAppliedMigrations(pool);
       const appliedSet = new Set(applied.map((a) => a.version));
-      for (const m of available) {
-        const state = appliedSet.has(m.version) ? 'APPLIED' : 'PENDING';
-        process.stdout.write(`[${state}] ${m.version}\n`);
+
+      for (const migration of available) {
+        const state = appliedSet.has(migration.version)
+          ? 'APPLIED'
+          : 'PENDING';
+
+        process.stdout.write(`[${state}] ${migration.version}\n`);
       }
       return;
     }
 
     if (action === 'seed') {
-      if (process.env.NODE_ENV === 'production') {
-        throw new Error('Refusing to run synthetic seed in production environment.');
+      if (env.NODE_ENV === 'production') {
+        throw new Error(
+          'Refusing to run synthetic seed in production environment.',
+        );
       }
+
       await runSeed(pool);
       return;
     }
 
     if (action === 'reset') {
-      if (process.env.NODE_ENV === 'production') {
-        throw new Error('Refusing to reset database in production environment.');
+      if (env.NODE_ENV === 'production') {
+        throw new Error(
+          'Refusing to reset database in production environment.',
+        );
       }
+
       await rollbackMigrations(pool, { all: true });
+
       const applied = await runMigrationsUp(pool);
+
       await runSeed(pool);
-      process.stdout.write(`Reset complete. Re-applied ${applied.length} migration(s) and seeded.\n`);
+
+      process.stdout.write(
+        `Reset complete. Re-applied ${applied.length} migration(s) and seeded.\n`,
+      );
       return;
     }
 
-    throw new Error(`Unknown action "${action}". Use: up | down | down:all | status | seed | reset`);
+    throw new Error(
+      `Unknown action "${action}". Use: up | down | down:all | status | seed | reset`,
+    );
   } finally {
     await pool.end();
   }
 }
 
 main().catch((error: unknown) => {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  process.stderr.write(
+    `${error instanceof Error ? error.message : String(error)}\n`,
+  );
   process.exit(1);
 });

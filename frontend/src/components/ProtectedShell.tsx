@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, type ReactElement, type ReactNode } from 'react';
 import {
   Badge,
   Box,
@@ -29,7 +29,7 @@ interface NavItem {
   href: string;
   label: string;
   roles: RoleCode[];
-  icon: ReactNode;
+  icon: ReactElement;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -128,7 +128,7 @@ export function ProtectedShell({
                     size="sm"
                     variant={active ? 'solid' : 'ghost'}
                     colorScheme={active ? 'blue' : 'gray'}
-                    leftIcon={<>{item.icon}</>}
+                    leftIcon={item.icon}
                   >
                     {item.label}
                   </Button>

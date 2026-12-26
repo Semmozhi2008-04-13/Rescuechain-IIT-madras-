@@ -9,17 +9,23 @@ import {
   Box,
   Button,
   Center,
+  Divider,
   FormControl,
   FormErrorMessage,
   FormLabel,
   Heading,
   Input,
+  SimpleGrid,
   Stack,
   Text,
 } from '@chakra-ui/react';
 import { useAuth } from '@/components/AuthContext';
 import { DisclaimerBanner } from '@/components/StateViews';
-import { extractApiErrorMessage, getHomeRouteForRoles } from '@/lib/services/contracts';
+import {
+  extractApiErrorMessage,
+  getHomeRouteForRoles,
+  type RoleCode,
+} from '@/lib/services/contracts';
 
 const loginSchema = z.object({
   email: z.string().trim().email('Enter a valid email address'),
@@ -28,10 +34,20 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
+const DEMO_ROLES: { code: RoleCode; label: string }[] = [
+  { code: 'CONTROL_ROOM_OPERATOR', label: 'Control Room' },
+  { code: 'EMERGENCY_COORDINATOR', label: 'Coordinator' },
+  { code: 'AMBULANCE_DRIVER', label: 'Ambulance Driver' },
+  { code: 'MEDICAL_STAFF', label: 'Medical Staff' },
+  { code: 'HOSPITAL_REPRESENTATIVE', label: 'Hospital Rep' },
+  { code: 'ADMIN', label: 'Admin' },
+];
+
 export default function LoginPage() {
   const router = useRouter();
-  const { login } = useAuth();
+  const { login, demoLogin } = useAuth();
   const [serverError, setServerError] = useState<string | null>(null);
+  const [activeDemoRole, setActiveDemoRole] = useState<RoleCode | null>(null);
 
   const {
     register,
@@ -48,6 +64,19 @@ export default function LoginPage() {
       router.replace(getHomeRouteForRoles(user.roles));
     } catch (error) {
       setServerError(extractApiErrorMessage(error, 'Invalid email or password'));
+    }
+  };
+
+  const handleDemoLogin = async (roleCode: RoleCode) => {
+    setServerError(null);
+    setActiveDemoRole(roleCode);
+    try {
+      const user = await demoLogin(roleCode);
+      router.replace(getHomeRouteForRoles(user.roles));
+    } catch (error) {
+      setServerError(extractApiErrorMessage(error, 'One-click demo sign in failed'));
+    } finally {
+      setActiveDemoRole(null);
     }
   };
 
@@ -82,21 +111,58 @@ export default function LoginPage() {
             </Box>
           )}
 
+          <Box>
+            <Text fontSize="xs" fontWeight="semibold" color="gray.500" mb={2} textTransform="uppercase">
+              One-Click Demo Sign In
+            </Text>
+            <SimpleGrid columns={2} spacing={2}>
+              {DEMO_ROLES.map((role) => (
+                <Button
+                  key={role.code}
+                  size="sm"
+                  variant="outline"
+                  colorScheme="blue"
+                  isLoading={activeDemoRole === role.code}
+                  isDisabled={activeDemoRole !== null && activeDemoRole !== role.code}
+                  onClick={() => void handleDemoLogin(role.code)}
+                >
+                  {role.label}
+                </Button>
+              ))}
+            </SimpleGrid>
+          </Box>
+
+          <Divider />
+
           <form onSubmit={handleSubmit(onSubmit)} noValidate>
             <Stack spacing={4}>
               <FormControl isInvalid={Boolean(errors.email)}>
                 <FormLabel fontSize="sm">Email</FormLabel>
-                <Input type="email" placeholder="operator@demo.rescuechain.local" {...register('email')} />
+                <Input
+                  type="email"
+                  placeholder="operator@demo.rescuechain.local"
+                  {...register('email')}
+                />
                 <FormErrorMessage>{errors.email?.message}</FormErrorMessage>
               </FormControl>
 
               <FormControl isInvalid={Boolean(errors.password)}>
                 <FormLabel fontSize="sm">Password</FormLabel>
-                <Input type="password" placeholder="Enter your password" {...register('password')} />
+                <Input
+                  type="password"
+                  placeholder="Enter your password"
+                  {...register('password')}
+                />
                 <FormErrorMessage>{errors.password?.message}</FormErrorMessage>
               </FormControl>
 
-              <Button type="submit" colorScheme="blue" isLoading={isSubmitting} w="full">
+              <Button
+                type="submit"
+                colorScheme="blue"
+                isLoading={isSubmitting}
+                isDisabled={activeDemoRole !== null}
+                w="full"
+              >
                 Sign in
               </Button>
             </Stack>

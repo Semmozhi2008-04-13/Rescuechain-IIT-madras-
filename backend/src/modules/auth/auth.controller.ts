@@ -1,7 +1,12 @@
 import type { Request, Response } from 'express';
 import { sendSuccess } from '../../utils/response';
 import type { AuthService } from './auth.service';
-import type { ChangePasswordInput, LoginInput, RequestMeta } from './auth.types';
+import type {
+  ChangePasswordInput,
+  DemoLoginInput,
+  LoginInput,
+  RequestMeta,
+} from './auth.types';
 import {
   REFRESH_COOKIE_NAME,
   clearAuthCookies,
@@ -31,6 +36,20 @@ export class AuthController {
   login = async (req: Request, res: Response): Promise<void> => {
     const input = req.body as LoginInput;
     const session = await this.authService.login(input, extractMeta(req));
+
+    // Tokens are sent ONLY in HttpOnly cookies — never in JSON response body.
+    setAuthCookies(
+      res,
+      { accessToken: session.accessToken, refreshToken: session.refreshToken },
+      this.options,
+    );
+
+    sendSuccess(req, res, { user: session.user }, 200);
+  };
+
+  demoLogin = async (req: Request, res: Response): Promise<void> => {
+    const input = req.body as DemoLoginInput;
+    const session = await this.authService.demoLogin(input, extractMeta(req));
 
     // Tokens are sent ONLY in HttpOnly cookies — never in JSON response body.
     setAuthCookies(

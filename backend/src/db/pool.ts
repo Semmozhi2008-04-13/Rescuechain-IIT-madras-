@@ -1,3 +1,4 @@
+
 import { Pool, type PoolClient, type PoolConfig } from 'pg';
 import type { Logger } from 'pino';
 import type { AppEnv } from '../config/env';
@@ -17,7 +18,9 @@ export function createPoolConfig(env: AppEnv): PoolConfig {
     max: env.DB_POOL_MAX,
     idleTimeoutMillis: env.DB_IDLE_TIMEOUT_MS,
     connectionTimeoutMillis: env.DB_CONNECTION_TIMEOUT_MS,
-    ssl: env.DB_SSL ? { rejectUnauthorized: true } : false,
+    ssl: env.DB_SSL
+      ? { rejectUnauthorized: false }
+      : false,
   };
 }
 
@@ -37,6 +40,7 @@ export function createDbPool(env: AppEnv, logger?: Logger): Pool {
 function sanitizeDbErrorMessage(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'code' in error) {
     const code = String((error as { code?: unknown }).code ?? '');
+
     if (code === 'ECONNREFUSED') return 'Database connection refused';
     if (code === 'ENOTFOUND') return 'Database host not found';
     if (code === 'ETIMEDOUT') return 'Database connection timed out';
@@ -44,6 +48,7 @@ function sanitizeDbErrorMessage(error: unknown): string {
     if (code === '3D000') return 'Target database does not exist';
     if (code === '42883') return 'PostGIS extension is not installed';
   }
+
   return 'Database connectivity check failed';
 }
 
@@ -51,6 +56,7 @@ export async function checkDatabaseConnection(
   pool: Pick<Pool, 'query'>,
 ): Promise<DatabaseHealthStatus> {
   const start = Date.now();
+
   try {
     await pool.query('SELECT 1');
 
@@ -58,14 +64,13 @@ export async function checkDatabaseConnection(
     let postgisVersion: string | null = null;
 
     try {
-      const result = await pool.query<{ version: string }>('SELECT PostGIS_Version() AS version');
-      const version = result.rows[0]?.version ?? null;
-      if (version) {
-        postgisAvailable = true;
-        postgisVersion = version;
-      }
+      const result = await pool.query<{ version: string }>(
+        'SELECT PostGIS_Version() AS version',
+      );
+
+      postgisVersion = result.rows[0]?.version ?? null;
+      postgisAvailable = Boolean(postgisVersion);
     } catch {
-      // PostGIS may not yet be installed; keep connectivity status clear without failing SELECT 1 info
       postgisAvailable = false;
       postgisVersion = null;
     }
@@ -82,7 +87,10 @@ export async function checkDatabaseConnection(
       latencyMs: Date.now() - start,
       postgisAvailable: false,
       postgisVersion: null,
-      error: sanitizeDbErrorMessage(error),
+      error:
+        error instanceof Error
+          ? `${sanitizeDbErrorMessage(error)}: ${error.message}`
+          : sanitizeDbErrorMessage(error),
     };
   }
 }
@@ -92,6 +100,7 @@ export async function withTransaction<T>(
   work: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
+
   try {
     await client.query('BEGIN');
     const result = await work(client);

@@ -135,6 +135,7 @@ export function createApp(options: CreateAppOptions): Express {
     authRepo,
     auditService,
     jwtAccessSecret: env.JWT_ACCESS_SECRET,
+    isProduction: env.NODE_ENV === 'production',
   });
   const authController = new AuthController(authService, {
     isProduction: env.NODE_ENV === 'production',

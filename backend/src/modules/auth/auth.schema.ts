@@ -1,8 +1,13 @@
 import { z } from 'zod';
+import { ROLE_CODES } from '../users/users.types';
 
 export const loginBodySchema = z.object({
   email: z.string().trim().toLowerCase().email('Valid email is required').max(255),
   password: z.string().min(1, 'Password is required').max(128),
+});
+
+export const demoLoginBodySchema = z.object({
+  roleCode: z.enum(ROLE_CODES).default('CONTROL_ROOM_OPERATOR'),
 });
 
 export const changePasswordBodySchema = z

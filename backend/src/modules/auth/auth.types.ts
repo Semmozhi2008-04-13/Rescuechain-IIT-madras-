@@ -29,6 +29,10 @@ export interface LoginInput {
   password: string;
 }
 
+export interface DemoLoginInput {
+  roleCode: RoleCode;
+}
+
 export interface ChangePasswordInput {
   currentPassword: string;
   newPassword: string;
