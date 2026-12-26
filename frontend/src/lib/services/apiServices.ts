@@ -157,10 +157,11 @@ export const incidentsService = {
   async runRecommendations(
     incidentId: string,
     searchRadiusMeters = 25000,
+    originType: 'INCIDENT_SCENE' | 'AMBULANCE_CURRENT' = 'AMBULANCE_CURRENT',
   ): Promise<RecommendationRunResult> {
     const res = await apiClient.post<ApiEnvelope<RecommendationRunResult>>(
       `/incidents/${incidentId}/recommendations`,
-      { searchRadiusMeters, originType: 'INCIDENT_SCENE' },
+      { searchRadiusMeters, originType },
     );
     return res.data.data;
   },

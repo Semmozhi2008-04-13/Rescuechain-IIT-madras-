@@ -19,6 +19,13 @@ interface PendingGpsPayload {
 interface AmbulanceGpsTrackerProps {
   ambulanceId: string;
   callSign: string;
+  autoStart?: boolean;
+  onLocationUpdate?: (coords: {
+    latitude: number;
+    longitude: number;
+    accuracyMeters: number | null;
+    recordedAt: string;
+  }) => void;
 }
 
 function isValidCoordinates(lat: number, lng: number): boolean {
@@ -39,10 +46,21 @@ const FRESHNESS_COLOR: Record<LocationFreshness, string> = {
   NO_SIGNAL: 'gray',
 };
 
-export function AmbulanceGpsTracker({ ambulanceId, callSign }: AmbulanceGpsTrackerProps) {
+export function AmbulanceGpsTracker({
+  ambulanceId,
+  callSign,
+  autoStart = false,
+  onLocationUpdate,
+}: AmbulanceGpsTrackerProps) {
   const watchIdRef = useRef<number | null>(null);
   const lastSentMsRef = useRef<number>(0);
   const pendingPayloadRef = useRef<PendingGpsPayload | null>(null);
+  const autoStartedRef = useRef(false);
+  const onLocationUpdateRef = useRef(onLocationUpdate);
+
+  useEffect(() => {
+    onLocationUpdateRef.current = onLocationUpdate;
+  }, [onLocationUpdate]);
 
   const [isTracking, setIsTracking] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
@@ -66,6 +84,12 @@ export function AmbulanceGpsTracker({ ambulanceId, callSign }: AmbulanceGpsTrack
         setLastSent(payload);
         setErrorMessage(null);
         setStatusMessage('Live Browser GPS transmitted.');
+        onLocationUpdateRef.current?.({
+          latitude: payload.latitude,
+          longitude: payload.longitude,
+          accuracyMeters: payload.accuracyMeters,
+          recordedAt: payload.recordedAt,
+        });
       } catch (error) {
         pendingPayloadRef.current = payload;
         const message =
@@ -173,7 +197,13 @@ export function AmbulanceGpsTracker({ ambulanceId, callSign }: AmbulanceGpsTrack
     );
   }, [sendLocation]);
 
-  useEffect(() => stopTracking, [stopTracking]);
+  useEffect(() => {
+    if (autoStart && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      startTracking();
+    }
+    return stopTracking;
+  }, [autoStart, startTracking, stopTracking]);
 
   void freshnessTick;
   const { freshness, ageSeconds } = getClientLocationFreshness(lastSent?.recordedAt);

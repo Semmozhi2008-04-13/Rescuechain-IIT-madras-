@@ -145,8 +145,9 @@ export function createIncidentWorkflowRouter(deps: {
 
   router.post(
     '/:id/verifications',
-    requireRoles('EMERGENCY_COORDINATOR'),
+    requireRoles('EMERGENCY_COORDINATOR', 'AMBULANCE_DRIVER', 'MEDICAL_STAFF'),
     validateRequest({ params: incidentIdParam, body: recordVerificationBodySchema }),
+    requireIncidentScope((req) => req.params.id as string, deps.scopeChecks),
     asyncHandler(async (req, res) => {
       const created = await deps.verificationsService.recordVerification(
         req.params.id as string,

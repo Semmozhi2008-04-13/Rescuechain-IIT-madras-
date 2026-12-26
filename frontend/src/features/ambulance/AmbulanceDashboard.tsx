@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Box,
@@ -22,6 +22,7 @@ import {
   Building2,
   CheckCircle2,
   ExternalLink,
+  Phone,
   RefreshCw,
   Wifi,
   WifiOff,
@@ -81,6 +82,26 @@ const MILESTONE_LABELS: Record<string, string> = {
   COMPLETED: 'Complete Assignment',
 };
 
+const CONDITION_PRESETS: Array<{ label: string; capabilityCodes: string[] }> = [
+  { label: 'Severe Road Trauma', capabilityCodes: ['TRAUMA_OT', 'CT_SCAN', 'BLOOD_BANK', 'ICU_VENTILATOR'] },
+  { label: 'Head Injury / Neuro', capabilityCodes: ['NEUROSURGERY', 'CT_SCAN', 'ICU_VENTILATOR'] },
+  { label: 'Cardiac Emergency', capabilityCodes: ['CARDIAC_ICU', 'CATH_LAB'] },
+  { label: 'Suspected Stroke', capabilityCodes: ['STROKE_THROMBOLYSIS', 'CT_SCAN', 'ICU_VENTILATOR'] },
+  { label: 'Orthopaedic Trauma', capabilityCodes: ['ORTHO_TRAUMA', 'TRAUMA_OT'] },
+  { label: 'Burn Injury', capabilityCodes: ['BURN_UNIT', 'ICU_VENTILATOR'] },
+];
+
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 function formatDistance(meters: number | null | undefined): string {
   if (meters === null || meters === undefined) return 'N/A';
   if (meters < 1000) return `${Math.round(meters)} m`;
@@ -113,6 +134,13 @@ export function AmbulanceDashboard() {
   const [osmResult, setOsmResult] = useState<OverpassSearchResult | null>(null);
   const [finderLoading, setFinderLoading] = useState(false);
   const [selectingHospitalId, setSelectingHospitalId] = useState<string | null>(null);
+  const [confirmingHospitalId, setConfirmingHospitalId] = useState<string | null>(null);
+  const [confirmStatus, setConfirmStatus] = useState<'CONFIRMED_READY' | 'NOT_READY' | 'UNREACHABLE'>('CONFIRMED_READY');
+  const [confirmContactName, setConfirmContactName] = useState('');
+  const [confirmNotes, setConfirmNotes] = useState('');
+  const [confirmSubmitting, setConfirmSubmitting] = useState(false);
+  const [lastAutoRefreshAt, setLastAutoRefreshAt] = useState<string | null>(null);
+  const lastDiscoveryOriginRef = useRef<{ lat: number; lng: number; atMs: number } | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [milestoneLoading, setMilestoneLoading] = useState<string | null>(null);
@@ -251,26 +279,125 @@ export function AmbulanceDashboard() {
     }
   };
 
-  const handleFindHospitals = async () => {
-    if (!activeIncident || !ambulance) return;
-    const originLat = ambulance.currentLocation?.latitude ?? activeIncident.latitude;
-    const originLng = ambulance.currentLocation?.longitude ?? activeIncident.longitude;
+  const handleFindHospitals = useCallback(
+    async (overrideOrigin?: { latitude: number; longitude: number }) => {
+      if (!activeIncident || !ambulance) return;
+      const originLat =
+        overrideOrigin?.latitude ?? ambulance.currentLocation?.latitude ?? activeIncident.latitude;
+      const originLng =
+        overrideOrigin?.longitude ?? ambulance.currentLocation?.longitude ?? activeIncident.longitude;
 
-    setFinderLoading(true);
+      setFinderLoading(true);
+      setError(null);
+      try {
+        const [rec, osm] = await Promise.all([
+          incidentsService
+            .runRecommendations(activeIncident.id, searchRadiusMeters, 'AMBULANCE_CURRENT')
+            .catch(() => null),
+          hospitalsService
+            .discoverOsmNearby(originLat, originLng, searchRadiusMeters)
+            .catch(() => null),
+        ]);
+        setRecommendation(rec);
+        setOsmResult(osm);
+        const nowMs = Date.now();
+        lastDiscoveryOriginRef.current = { lat: originLat, lng: originLng, atMs: nowMs };
+        setLastAutoRefreshAt(new Date(nowMs).toISOString());
+      } catch (err) {
+        setError(extractApiErrorMessage(err, 'Failed to discover nearby hospitals'));
+      } finally {
+        setFinderLoading(false);
+      }
+    },
+    [activeIncident, ambulance, searchRadiusMeters],
+  );
+
+  // Automatic live-GPS-driven hospital discovery (throttled: first fix, >=250m move, or >=60s elapsed)
+  const handleLiveGpsUpdate = useCallback(
+    (coords: { latitude: number; longitude: number; accuracyMeters: number | null; recordedAt: string }) => {
+      setAmbulance((prev) =>
+        prev
+          ? {
+              ...prev,
+              currentLocation: {
+                latitude: coords.latitude,
+                longitude: coords.longitude,
+                accuracyMeters: coords.accuracyMeters,
+                speedKmh: prev.currentLocation?.speedKmh ?? null,
+                headingDegrees: prev.currentLocation?.headingDegrees ?? null,
+                source: 'BROWSER_GPS',
+                isSimulated: false,
+                recordedAt: coords.recordedAt,
+                receivedAt: new Date().toISOString(),
+                freshness: 'FRESH',
+                ageSeconds: 0,
+              },
+            }
+          : prev,
+      );
+
+      if (!activeIncident) return;
+      const prevOrigin = lastDiscoveryOriginRef.current;
+      const nowMs = Date.now();
+      const movedMeters = prevOrigin
+        ? haversineMeters(prevOrigin.lat, prevOrigin.lng, coords.latitude, coords.longitude)
+        : Infinity;
+      const elapsedMs = prevOrigin ? nowMs - prevOrigin.atMs : Infinity;
+
+      if (movedMeters >= 250 || elapsedMs >= 60_000) {
+        void handleFindHospitals({ latitude: coords.latitude, longitude: coords.longitude });
+      }
+    },
+    [activeIncident, handleFindHospitals],
+  );
+
+  const handleApplyConditionPreset = (codes: string[]) => {
+    const ids = capabilities
+      .filter((cap) => codes.includes(cap.code))
+      .map((cap) => cap.id);
+    setSelectedCapabilityIds(ids);
+    setNotice('Condition preset pre-selected required capabilities. Review and save before searching.');
+  };
+
+  const handleRecordPhoneConfirmation = async (hospital: HospitalSummary) => {
+    if (!activeIncident) return;
+    const notesText = confirmNotes.trim();
+    if (notesText.length < 3) {
+      setError('Enter brief confirmation notes (at least 3 characters) before saving.');
+      return;
+    }
+    setConfirmSubmitting(true);
     setError(null);
+    setNotice(null);
     try {
-      const [rec, osm] = await Promise.all([
-        incidentsService.runRecommendations(activeIncident.id, searchRadiusMeters).catch(() => null),
-        hospitalsService
-          .discoverOsmNearby(originLat, originLng, searchRadiusMeters)
-          .catch(() => null),
-      ]);
-      setRecommendation(rec);
-      setOsmResult(osm);
+      await incidentsService.recordVerification(activeIncident.id, {
+        hospitalId: hospital.id,
+        contactPersonName: confirmContactName.trim() || undefined,
+        contactPhoneUsed: hospital.emergencyPhone,
+        sourceType: 'PHONE_VERIFICATION',
+        responseStatus: confirmStatus,
+        contactNotes: notesText,
+        checklist: [
+          {
+            itemCode: 'BED_AVAILABLE',
+            result:
+              confirmStatus === 'CONFIRMED_READY'
+                ? 'YES'
+                : confirmStatus === 'NOT_READY'
+                  ? 'NO'
+                  : 'UNCERTAIN',
+          },
+        ],
+      });
+      setNotice(`Phone confirmation saved for ${hospital.name}: ${confirmStatus}. Re-ranking hospitals...`);
+      setConfirmingHospitalId(null);
+      setConfirmContactName('');
+      setConfirmNotes('');
+      await handleFindHospitals();
     } catch (err) {
-      setError(extractApiErrorMessage(err, 'Failed to discover nearby hospitals'));
+      setError(extractApiErrorMessage(err, 'Failed to record phone confirmation'));
     } finally {
-      setFinderLoading(false);
+      setConfirmSubmitting(false);
     }
   };
 
@@ -380,8 +507,13 @@ export function AmbulanceDashboard() {
         </HStack>
       </Box>
 
-      {/* Live GPS Sharing */}
-      <AmbulanceGpsTracker ambulanceId={ambulance.id} callSign={ambulance.callSign} />
+      {/* Live GPS Sharing (auto-requests browser geolocation permission) */}
+      <AmbulanceGpsTracker
+        ambulanceId={ambulance.id}
+        callSign={ambulance.callSign}
+        autoStart
+        onLocationUpdate={handleLiveGpsUpdate}
+      />
 
       {/* Active Assignment & Navigation Map */}
       <Box bg="white" p={5} borderRadius="xl" borderWidth="1px" shadow="xs">
@@ -536,6 +668,22 @@ export function AmbulanceDashboard() {
                 <Checkbox isChecked={ventilatorLikelyNeeded} onChange={(e) => setVentilatorLikelyNeeded(e.target.checked)}>Ventilator likely needed</Checkbox>
               </HStack>
               <Box>
+                <Text fontSize="xs" fontWeight="semibold" mb={1.5}>
+                  Quick Emergency Condition Presets (Review Before Saving)
+                </Text>
+                <HStack wrap="wrap" spacing={1.5} mb={3}>
+                  {CONDITION_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.label}
+                      size="xs"
+                      variant="outline"
+                      colorScheme="blue"
+                      onClick={() => handleApplyConditionPreset(preset.capabilityCodes)}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </HStack>
                 <Text fontSize="xs" fontWeight="semibold" mb={2}>Required Specialties & Facilities</Text>
                 <HStack wrap="wrap" spacing={3}>
                   {capabilities.map((cap) => (
@@ -572,6 +720,9 @@ export function AmbulanceDashboard() {
             <HStack spacing={2}>
               <Icon as={Building2} boxSize={5} color="blue.700" />
               <Heading size="sm">Nearby Hospital Finder</Heading>
+              <Badge colorScheme="green" fontSize="0.58rem">
+                AUTO-LIVE GPS
+              </Badge>
             </HStack>
             <HStack spacing={2}>
               <Select
@@ -597,9 +748,12 @@ export function AmbulanceDashboard() {
           </HStack>
 
           <Text fontSize="xs" color="gray.600" mb={3}>
-            Hospitals are ranked by recorded capability match first, then road ETA. OpenStreetMap
-            and directory data are discovery sources only — live beds, doctors on duty, and
-            acceptance are <strong>Not verified</strong> until confirmed by phone.
+            Automatically refreshes from live ambulance GPS (on first fix, after moving 250 m, or
+            every 60 s). Ranked by capability match first, then road ETA. Unverified data is marked{' '}
+            <strong>Not verified</strong>.
+            {lastAutoRefreshAt
+              ? ` Last refreshed: ${new Date(lastAutoRefreshAt).toLocaleTimeString()}.`
+              : ''}
           </Text>
 
           {recommendation && (
@@ -647,18 +801,97 @@ export function AmbulanceDashboard() {
                   <Text fontSize="xs" color="gray.600" mt={1}>
                     {item.inclusionOrExclusionReason}
                   </Text>
-                  <Button
-                    mt={2}
-                    size="xs"
-                    colorScheme="teal"
-                    isDisabled={confirmedHospital?.id === item.hospital.id}
-                    isLoading={selectingHospitalId === item.hospital.id}
-                    onClick={() => void handleSelectHospital(item)}
-                  >
-                    {confirmedHospital?.id === item.hospital.id
-                      ? 'Selected Destination'
-                      : 'Select as Destination'}
-                  </Button>
+                  {item.missingMandatoryCodes.length > 0 && (
+                    <HStack spacing={1} wrap="wrap" mt={1.5}>
+                      <Text fontSize="0.68rem" fontWeight="semibold" color="red.700">
+                        Missing:
+                      </Text>
+                      {item.missingMandatoryCodes.map((code) => (
+                        <Badge key={code} colorScheme="red" fontSize="0.58rem">
+                          {code}
+                        </Badge>
+                      ))}
+                    </HStack>
+                  )}
+                  <HStack spacing={2} wrap="wrap" mt={2.5}>
+                    <Button
+                      as="a"
+                      href={`tel:${item.hospital.emergencyPhone}`}
+                      size="xs"
+                      variant="outline"
+                      colorScheme="blue"
+                      leftIcon={<Phone size={12} />}
+                    >
+                      Call Hospital
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      colorScheme="orange"
+                      onClick={() =>
+                        setConfirmingHospitalId((prev) =>
+                          prev === item.hospital.id ? null : item.hospital.id,
+                        )
+                      }
+                    >
+                      Record Phone Confirmation
+                    </Button>
+                    <Button
+                      size="xs"
+                      colorScheme="teal"
+                      isDisabled={confirmedHospital?.id === item.hospital.id}
+                      isLoading={selectingHospitalId === item.hospital.id}
+                      onClick={() => void handleSelectHospital(item)}
+                    >
+                      {confirmedHospital?.id === item.hospital.id
+                        ? 'Selected Destination'
+                        : 'Select as Destination'}
+                    </Button>
+                  </HStack>
+                  {confirmingHospitalId === item.hospital.id && (
+                    <Stack spacing={2} mt={3} p={2.5} bg="white" borderRadius="md" borderWidth="1px" borderColor="orange.200">
+                      <Select
+                        size="xs"
+                        value={confirmStatus}
+                        onChange={(e) =>
+                          setConfirmStatus(
+                            e.target.value as 'CONFIRMED_READY' | 'NOT_READY' | 'UNREACHABLE',
+                          )
+                        }
+                      >
+                        <option value="CONFIRMED_READY">Accepted (Confirmed Ready)</option>
+                        <option value="NOT_READY">Declined (Not Ready)</option>
+                        <option value="UNREACHABLE">Unable to Confirm / Unreachable</option>
+                      </Select>
+                      <HStack spacing={2}>
+                        <Box flex={1}>
+                          <Textarea
+                            size="xs"
+                            rows={1}
+                            placeholder="Contact person name (optional)"
+                            value={confirmContactName}
+                            onChange={(e) => setConfirmContactName(e.target.value)}
+                          />
+                        </Box>
+                      </HStack>
+                      <Textarea
+                        size="xs"
+                        rows={2}
+                        placeholder="Confirmation notes (required — e.g., ICU bed & neurosurgeon confirmed)"
+                        value={confirmNotes}
+                        onChange={(e) => setConfirmNotes(e.target.value)}
+                      />
+                      <Button
+                        size="xs"
+                        colorScheme="orange"
+                        alignSelf="flex-start"
+                        isLoading={confirmSubmitting}
+                        onClick={() => void handleRecordPhoneConfirmation(item.hospital)}
+                      >
+                        Save & Re-rank
+                      </Button>
+                    </Stack>
+                  )}
                 </Box>
               ))}
             </Stack>
