@@ -433,9 +433,9 @@ It is not a replacement for professional medical judgment, emergency dispatch pr
 ## 13. Project Links
 
 - **GitHub Repository:** https://github.com/Semmozhi2008-04-13/Rescuechain-IIT-madras-
-- **Demo Video:** [Add demo video link]
-- **Pitch Deck:** [Add presentation link]
-- **Research References:** [Add relevant research paper links]
+- **Demo Video:** https://drive.google.com/file/d/1gvbgSU83uyh68r7A_RV9pXxt_HYC5R7d/view?usp=drive_link
+- **Pitch Deck:** https://drive.google.com/file/d/1SMtJ23HYA3hKL5Yz0m7Ld2uqxtUf_tGG/view?usp=drive_link
+- **Research References:** https://drive.google.com/file/d/1_d-kYMQRfxxrmkUStJVQ90Gd7Rg1QX1x/view?usp=drive_link
 
 ---
 
