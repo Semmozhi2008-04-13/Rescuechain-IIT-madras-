@@ -1,182 +1,506 @@
-# RescueChain
 
-GPS-enabled emergency ambulance coordination and capability-based hospital discovery platform for road-crash emergencies.
+# 🚑 RescueChain
+### GPS-Enabled Emergency Ambulance Coordination & Capability-Based Hospital Discovery Platform
 
----
+RescueChain is a full-stack emergency response coordination platform designed to improve post-crash emergency care by connecting control rooms, ambulances, medical staff, and hospitals through real-time GPS tracking, intelligent hospital discovery, and capability-based recommendations.
 
-## 1. Theme and Problem
-
-**Theme:** Emergency Healthcare Logistics & Smart Response Coordination
-
-When a road crash is reported, emergency teams face two critical delays that cost lives:
-1. **Dispatch friction:** Control rooms lack a live, map-first view showing accident coordinates alongside nearby available ambulances and real-time GPS freshness.
-2. **Wrong-hospital ("distance-only") routing:** Transporting a trauma, cardiac, stroke, or neurosurgery patient to the *nearest* hospital instead of one with the **required specialty, equipment, and confirmed readiness** triggers dangerous inter-hospital transfers during the golden hour.
-
-Existing mapping apps show raw locations and distances—they do **not** match patient-specific care requirements against verified hospital capabilities or enforce explicit readiness confirmation.
+Instead of recommending hospitals based only on geographical distance, RescueChain considers patient-specific emergency requirements, hospital specialties, available facilities, and verified readiness to support better destination decisions during the golden hour.
 
 ---
 
-## 2. Solution Overview
+## 1. Problem Statement
 
-RescueChain coordinates the full emergency journey across **four core operational workflows** (plus administration and referral coordination), while strictly separating responsibilities:
+Road-crash emergencies involve two major challenges that can delay critical medical care.
 
-- **Control Room Operator (`/control-room`):** Registers emergencies (map click, browser GPS, or manual coordinates), views live ambulance GPS positions and freshness, and dispatches the nearest available ambulance. Does **not** select or recommend hospitals.
-- **Ambulance Driver (`/ambulance`):** Receives dispatched incidents live, shares real browser/device GPS (`watchPosition()`), updates arrival/transport/handover milestones, views **automatic live-location-based hospital recommendations**, calls hospitals directly, records phone confirmations, and navigates to the confirmed destination.
-- **Medical Staff (`/ambulance`):** Records versioned patient care requirements (AVPU consciousness, airway/oxygen/ventilator flags, emergency condition presets, and required specialties/facilities). Never auto-diagnoses.
-- **Emergency Coordinator (`/coordination`) & Hospital Representative (`/hospital`):** Supports referral tracking, readiness verification, and hospital acceptance/rejection with explicit reasons.
-- **System Administrator (`/admin`):** Manages users, role assignments, hospitals, ambulances, and redacted audit logs.
+### 1.1 Ambulance Dispatch Delays
+- Control rooms often lack a unified, live view of emergency incidents and available ambulances.
+- Ambulance GPS information may be outdated or unavailable.
+- Identifying and assigning the nearest available ambulance can take valuable time.
 
-> **Prototype Disclaimer:** RescueChain is a decision-support prototype using simulated Chennai demo data (`is_simulated = TRUE`). It is **not** connected to the live 108 dispatch system or real hospital EHRs.
+### 1.2 Distance-Based Hospital Selection
+- The nearest hospital may not have the required medical specialty or emergency facilities.
+- Trauma, cardiac, stroke, and neurosurgical emergencies require different levels of medical care.
+- Sending patients to unsuitable hospitals can result in secondary transfers and additional delays.
+- Existing mapping applications primarily provide location and distance information rather than verified hospital capability and readiness.
+
+**The core problem:** Emergency response requires more than finding the nearest ambulance or hospital. It requires coordinating ambulance response and identifying an appropriate hospital based on patient-specific requirements and available evidence.
 
 ---
 
-## 3. How It Works
+## 2. Proposed Solution
 
-### Architecture
+RescueChain provides an integrated emergency coordination system with four major operational workflows.
+
+### 2.1 Control Room – Ambulance Dispatch
+- Register emergency incidents using map selection, browser GPS, or manual coordinates.
+- Display emergency locations and ambulance positions on a live map.
+- Monitor ambulance GPS freshness and availability.
+- Identify and dispatch the nearest available ambulance.
+- Track incident and ambulance assignment status.
+
+**Responsibility:** Dispatch coordination only. The control room does not select or recommend hospitals.
+
+### 2.2 Ambulance Driver – Live GPS & Hospital Discovery
+- Receive assigned emergency incidents in real time.
+- Share device GPS using browser geolocation and `watchPosition()`.
+- Automatically discover nearby hospitals using the ambulance's current location.
+- View hospitals according to specialties, equipment, facilities, and patient requirements.
+- Compare hospital readiness and verification status.
+- Contact hospitals directly through phone calls.
+- Record phone-based acceptance or readiness confirmation.
+- Select the appropriate destination and open route navigation.
+
+### 2.3 Medical Staff – Patient Care Requirements
+- Record patient condition and emergency requirements.
+- Capture AVPU consciousness status.
+- Record airway, oxygen, and ventilator requirements.
+- Select emergency condition presets.
+- Specify mandatory specialties and medical facilities.
+- Maintain versioned patient care requirements.
+
+RescueChain supports clinical decision-making without performing automatic diagnosis.
+
+### 2.4 Hospital & Emergency Coordination
+- Maintain hospital capability information.
+- Manage specialty and facility details.
+- Record hospital readiness verification.
+- Accept or reject incoming referrals with explicit reasons.
+- Track referral and destination changes.
+- Maintain emergency transfer coordination records.
+
+### 2.5 Administration
+- Manage users and role assignments.
+- Maintain hospital and ambulance records.
+- Monitor system activity.
+- Access redacted audit logs.
+
+---
+
+## 3. Intelligent Hospital Recommendation Engine
+
+One of RescueChain's main features is its **capability-based hospital recommendation system**.
+
+Unlike conventional distance-only hospital discovery, RescueChain follows a filter-first, rank-second approach.
+
+### Step 1: Live Location Detection
+The ambulance driver's browser GPS provides the current ambulance coordinates.
+
+Hospital discovery uses:
+- `AMBULANCE_CURRENT` – Ambulance's current GPS position.
+- `INCIDENT_SCENE` – Emergency incident coordinates.
+
+PostGIS performs spatial searches to identify nearby hospitals.
+
+### Step 2: Mandatory Capability Filtering
+Hospitals are checked against the patient's mandatory requirements.
+
+Examples:
+- Trauma care
+- Cardiology
+- Neurology
+- Neurosurgery
+- Emergency department
+- ICU
+- Ventilator facilities
+- Other required medical equipment
+
+Hospitals missing mandatory requirements are classified as `EXCLUDED` before ranking.
+
+### Step 3: Road Distance and ETA
+OSRM calculates road-network distance and estimated travel duration.
+
+If road routing is unavailable, the system explicitly identifies the fallback as `HAVERSINE_FALLBACK_ESTIMATE` and returns a null road ETA.
+
+### Step 4: Evidence-Based Readiness Ranking
+
+| Tier | Readiness | Description |
+|---|---|---|
+| Tier 1 | `VERIFIED_READY` | Fresh phone or portal confirmation (15-minute TTL) |
+| Tier 2 | `CONDITIONALLY_READY` | Hospital provides conditional acceptance |
+| Tier 3 | `UNVERIFIED_OR_STALE` | Directory information or expired verification |
+| Tier 4 | `NOT_READY` | Hospital declined or reported unavailable |
+
+Eligible hospitals are ranked using:
+1. Readiness evidence.
+2. Road ETA.
+3. Preferred capability matches.
+4. Straight-line distance.
+5. Hospital name as a deterministic tie-breaker.
+
+**Important:** A nearby hospital is not automatically considered suitable. Mandatory capability filtering happens before distance-based ranking.
+
+---
+
+## 4. System Architecture
+
+### Technology Stack
+
+| Layer | Technologies |
+|---|---|
+| Frontend | Next.js 15, React 18, Chakra UI, Tailwind CSS |
+| Mapping | Leaflet, OpenStreetMap |
+| Backend | Node.js, Express.js, TypeScript |
+| Database | Supabase PostgreSQL |
+| Spatial Processing | PostGIS 3.3 |
+| Real-Time Communication | Socket.IO |
+| Hospital Discovery | Overpass API |
+| Road Routing | OSRM |
+| Authentication | JWT, HttpOnly Cookies |
+| Testing | Vitest, TypeScript, ESLint |
+
+### Architecture Overview
 
 ```text
-Next.js 15 + React 18 + Chakra UI + Tailwind + Leaflet (OpenStreetMap)
-                         │  HTTPS / REST (HttpOnly JWT Cookies)
-                         │  Socket.IO (Room-Authorized Live Events)
-                         ▼
-         Express + TypeScript Modular Monolith (backend/)
-   ┌─────────────────────┼──────────────────────┬───────────────────┐
-   ▼                     ▼                      ▼                   ▼
-Supabase PostgreSQL   PostGIS 3.3         Overpass API        OSRM Client
-(11 migrations,      (ST_DWithin,        (OSM hospital       (road distance/ETA;
- append-only logs,    GiST spatial        discovery, 10m      explicit fallback
- strict TLS CA)       indexes)            cache + throttle)   when offline)
+             FRONTEND
+     Next.js + React + Chakra UI
+           Leaflet + OSM
+                 |
+          HTTPS / REST API
+             Socket.IO
+                 |
+                 ▼
+          BACKEND SERVER
+       Express + TypeScript
+                 |
+      ┌──────────┼───────────┐
+      ▼          ▼           ▼
+ PostgreSQL   PostGIS    Socket.IO
+  Supabase   Spatial     Real-Time
+             Queries     Events
+      |
+      ├── Overpass API
+      |   Hospital Discovery
+      |
+      └── OSRM
+          Road Distance & ETA
 ```
 
-### Core Matching Algorithm (Filter-First, Rank-Second)
-
-1. **Spatial Discovery:** PostGIS `ST_DWithin` queries hospitals around the ambulance's live GPS (`AMBULANCE_CURRENT`) or incident scene (`INCIDENT_SCENE`).
-2. **Hard Capability Filter:** Any hospital missing a `MANDATORY` patient requirement is placed in `EXCLUDED` **before** ranking (never hidden by distance or arbitrary scores).
-3. **Road Routing:** OSRM calculates non-traffic-aware road distance and ETA; if unreachable, the API explicitly returns `HAVERSINE_FALLBACK_ESTIMATE` with `null` road ETA.
-4. **Evidence-Tier Ranking:**
-   - **Tier 1 (`VERIFIED_READY`):** Fresh phone/portal confirmation (15-min TTL).
-   - **Tier 2 (`CONDITIONALLY_READY`):** Conditional confirmation.
-   - **Tier 3 (`UNVERIFIED_OR_STALE`):** Directory/OSM only or expired verification (`Not verified`).
-   - **Tier 4 (`NOT_READY`):** Declined / unavailable.
-   - Tie-breakers: road ETA → preferred matches → straight-line distance → hospital name.
-
-### Real-Time Socket.IO Events (Post-Commit, Room-Authorized)
-
-- `ambulance:location_updated` (`FRESH` ≤ 30s, `STALE` ≤ 120s, `OFFLINE` > 120s)
-- `incident:created`, `incident:status_changed`, `ambulance:assigned`, `assignment:status_changed`
-- `clinical_requirement:submitted`, `verification:recorded`, `recommendation:generated`
-- `referral:created`, `referral:sent`, `referral:responded`, `referral:withdrawn`, `destination:selected`, `transfer:updated`
-
-### Key Security & Reliability Controls
-
-- HttpOnly JWT access & refresh cookies with live `isUserActive` check per request.
-- Strict PostgreSQL TLS (`rejectUnauthorized: true`) with optional `DB_SSL_CA_PATH`.
-- `FOR UPDATE` locking, deadlock-safe lock ordering, and partial unique indexes preventing duplicate active assignments.
-- Append-only immutability triggers on `audit_logs`, `incident_status_history`, `ambulance_location_history`, `hospital_readiness_verifications`, and `referral_events`.
-- One-click **Demo Login** and **GPS Simulator** are automatically disabled when `NODE_ENV=production`.
+### Database and Spatial Features
+- 11 database migrations.
+- PostGIS spatial queries.
+- GiST spatial indexes.
+- Spatial proximity using `ST_DWithin`.
+- Append-only audit and event history.
+- Ambulance location history.
+- Hospital readiness verification records.
+- Referral event tracking.
 
 ---
 
-## 4. Setup and Run
+## 5. Real-Time Communication
+
+RescueChain uses Socket.IO for real-time communication between authorized application roles.
+
+Important events include:
+
+| Event | Purpose |
+|---|---|
+| `ambulance:location_updated` | Updates ambulance GPS |
+| `incident:created` | Announces a new emergency |
+| `incident:status_changed` | Updates incident status |
+| `ambulance:assigned` | Announces ambulance assignment |
+| `assignment:status_changed` | Tracks assignment progress |
+| `clinical_requirement:submitted` | Updates patient requirements |
+| `verification:recorded` | Records hospital readiness |
+| `recommendation:generated` | Announces hospital recommendations |
+| `referral:created` | Creates a hospital referral |
+| `referral:responded` | Records hospital response |
+| `destination:selected` | Updates selected destination |
+| `transfer:updated` | Tracks transfer progress |
+
+### GPS Freshness
+
+| Status | GPS Update |
+|---|---|
+| FRESH | Within 30 seconds |
+| STALE | Within 120 seconds |
+| OFFLINE | Older than 120 seconds |
+
+---
+
+## 6. Security and Reliability
+
+RescueChain implements several security and reliability mechanisms:
+
+- JWT access and refresh tokens using HttpOnly cookies.
+- Active-user validation for authenticated requests.
+- Strict PostgreSQL TLS configuration.
+- Transaction locking using `FOR UPDATE`.
+- Deadlock-safe lock ordering.
+- Partial unique indexes to prevent duplicate active assignments.
+- Append-only audit and incident history.
+- Room-authorized Socket.IO events.
+- Demo login and GPS simulation disabled in production.
+
+---
+
+## 7. Installation and Setup
 
 ### Prerequisites
 
-- **Node.js** `>= 20` and `npm`
-- **Supabase PostgreSQL** project with **PostGIS** enabled
-- *(Optional)* Local **OSRM** routing server on `http://localhost:5000`
+- Node.js >= 20
+- npm
+- Supabase PostgreSQL project
+- PostGIS extension enabled
+- Git
 
-### 1. Backend Setup
+Optional:
+- Local OSRM routing server on port 5000.
+
+### Step 1: Clone Repository
+
+```bash
+git clone https://github.com/Semmozhi2008-04-13/Rescuechain-IIT-madras-
+cd Rescuechain-IIT-madras-
+```
+
+### Step 2: Backend Setup
 
 ```bash
 cd backend
 cp .env.example .env
-# Set DATABASE_URL (Supabase Session Pooler URL with percent-encoded password),
-# DB_SSL=true, optional DB_SSL_CA_PATH=./certs/prod-ca-2021.crt,
-# CORS_ALLOWED_ORIGINS=http://localhost:3000, JWT_ACCESS_SECRET, and JWT_REFRESH_SECRET.
-
 npm install
-npm run db:migrate       # Applies migrations 001–011
-npm run db:seed:demo     # Seeds 9 Chennai hospitals, 12 ambulances, 4 incidents (idempotent)
-npm run build
-npm start                # Starts on http://localhost:4000 (or `npm run dev` for watch mode)
 ```
 
-*(Health check: `GET http://localhost:4000/api/v1/health/ready`)*
+Configure the backend `.env` file:
 
-### 2. Frontend Setup
+```env
+DATABASE_URL=your_supabase_database_url
+DB_SSL=true
+DB_SSL_CA_PATH=./certs/prod-ca-2021.crt
+
+CORS_ALLOWED_ORIGINS=http://localhost:3000
+
+JWT_ACCESS_SECRET=your_access_secret
+JWT_REFRESH_SECRET=your_refresh_secret
+```
+
+Run migrations and seed demo data:
+
+```bash
+npm run db:migrate
+npm run db:seed:demo
+npm run build
+npm start
+```
+
+Backend:
+
+```text
+http://localhost:4000
+```
+
+Health check:
+
+```text
+http://localhost:4000/api/v1/health/ready
+```
+
+### Step 3: Frontend Setup
+
+Open another terminal:
 
 ```bash
 cd frontend
 cp .env.example .env.local
-# Confirm:
-# NEXT_PUBLIC_API_BASE_URL=http://localhost:4000/api/v1
-# NEXT_PUBLIC_SOCKET_URL=http://localhost:4000
-# NEXT_PUBLIC_OSM_TILE_URL=https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png
-
 npm install
-npm run dev              # Starts on http://localhost:3000
 ```
 
-### 3. Demo Walkthrough
+Configure `.env.local`:
 
-1. Open `http://localhost:3000/login` and click **Explore RescueChain Demo**.
-2. Open **Control Room Operator** (`/control-room`), click **Start Sim** to animate simulated Chennai GPS updates, select an emergency, and dispatch the nearest available ambulance (`★ Nearest:`).
-3. In a second tab, open **Ambulance Driver** (`/ambulance`) — lands in `DEMO-CHN-A01`, auto-requests browser GPS permission, refreshes nearby hospitals automatically, lets you pick a condition preset, **Call Hospital**, **Record Phone Confirmation**, **Select as Destination**, and **Open Route Navigation**.
+```env
+NEXT_PUBLIC_API_BASE_URL=http://localhost:4000/api/v1
 
----
+NEXT_PUBLIC_SOCKET_URL=http://localhost:4000
 
-## 5. Data or Components
+NEXT_PUBLIC_OSM_TILE_URL=https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png
+```
 
-| Layer / Source | Description | Cost / License |
-| --- | --- | --- |
-| **Chennai Demo Dataset** (`backend/src/db/seedChennaiDemo.ts`) | Idempotent synthetic seed (`is_simulated = TRUE`): **9 hospitals** (`DEMO-CHN-H01..H09`), **12 ambulances** (`DEMO-CHN-A01..A12`), **4 incidents** (`DEMO-INC-CHN-001..004`), capabilities, equipment, and specialists. | Free (in-repo) |
-| **OpenStreetMap + Leaflet** | Interactive map tiles & ambulance/incident/hospital markers. | Free / Open Source (ODbL) |
-| **Overpass API** | Live discovery of mapped hospitals (`amenity=hospital` / `healthcare=hospital`) with 10-min backend cache & 1s throttle. | Free public API (rate-limited) |
-| **OSRM** | Road-network distance & duration matrix (non-traffic-aware). | Free / Self-hostable |
-| **Supabase PostgreSQL + PostGIS** | Managed relational + spatial database (`001`–`011` migrations). | Free tier |
-| **Hardware** | Software-only prototype (runs on standard laptops/phones with browser GPS). | ₹0 |
+Start the frontend:
 
----
+```bash
+npm run dev
+```
 
-## 6. Results
+Frontend:
 
-### Verified Checks & Numbers
-
-| Check | Result |
-| --- | --- |
-| Backend TypeScript (`npm run typecheck`) | **PASS** — `0` errors |
-| Backend ESLint (`npm run lint`) | **PASS** — `0` errors, `0` warnings |
-| Backend Build (`npm run build`) | **PASS** — `0` errors |
-| Backend Unit Tests (`vitest run --exclude "tests/integration/**"`) | **PASS** — **12/12 files, 77/77 tests passed** |
-| Frontend TypeScript (`npm run typecheck`) | **PASS** — `0` errors |
-| Database Migrations (`npm run db:status`) | **PASS** — **11/11 `[APPLIED]`** (PostGIS `3.3`, strict TLS) |
-| Demo Seed Idempotency (`npm run db:seed:demo` × 2) | **PASS** — `0` duplicate rows |
-| Live Overpass API (`GET /api/v1/hospitals/osm-nearby`, Chennai 10 km) | **PASS** — `39` mapped hospitals, cache hit verified on 2nd call |
-| Live Demo Simulator (`POST /api/v1/demo-simulator/start` → `pause`) | **PASS** — moved all `12` simulated units via Socket.IO |
-| Demo Login (`POST /api/v1/auth/demo-login`) | **PASS** — all `6/6` roles return `200` with HttpOnly cookies |
-
-### Where It Fails / Known Limitations
-
-- **OSRM not running locally:** Without an OSRM instance on port `5000`, road ETAs return `null` and map connectors explicitly display as straight-line estimates (no fabricated ETAs).
-- **OpenStreetMap data gaps:** Public OSM tags rarely include live ICU bed counts, doctors on duty, or emergency ward acceptance; these are strictly labeled **`Not verified`** / **`UNKNOWN`** until confirmed by phone.
-- **Public Overpass rate limits:** Subject to occasional throttling/timeouts; mitigated with backend caching and explicit error fallbacks.
-- **Browser GPS accuracy & permissions:** If GPS permission is denied, automatic hospital discovery pauses cleanly with a retry option (never substitutes fake coordinates). Indoor accuracy degrades.
-- **Next.js Windows SWC & build lock:** Running `next build` while `next dev` is active can trigger a `.next/` collision; stop `next dev` before running a production build.
-- **Prototype scope:** Not cleared for live 108 dispatch or real patient EHR storage without formal hospital integrations, RLS hardening, security audit, and dedicated infrastructure.
+```text
+http://localhost:3000
+```
 
 ---
 
-## 7. Demo and Pitch Links
+## 8. Demo Walkthrough
 
-- **Live Repo:** https://github.com/Semmozhi2008-04-13/Rescuechain-IIT-madras-
-- **Demo Video:** _[Add demo video link here]_
-- **Pitch Deck:** _[Add pitch deck link here]_
+1. Open `http://localhost:3000/login`.
+2. Select **Explore RescueChain Demo**.
+3. Open the Control Room dashboard.
+4. Start the GPS simulator to observe simulated ambulance movements.
+5. Select an emergency and dispatch the nearest available ambulance.
+6. Open the Ambulance Driver dashboard in another browser tab.
+7. Allow browser GPS access or use the designated demo simulator.
+8. View automatically discovered nearby hospitals.
+9. Select an emergency condition preset and review hospital capabilities.
+10. Compare specialties, facilities, and readiness evidence.
+11. Contact the hospital directly.
+12. Record the phone confirmation.
+13. Select the destination and open route navigation.
 
 ---
 
-## 8. Team
+## 9. Demo Dataset and External Services
 
-| Name | Role / Contributions |
-| --- | --- |
-| **_[Member 1 Name]_** | Backend API, Supabase PostgreSQL/PostGIS schema & migrations, recommendation engine, Socket.IO real-time server, Overpass/OSRM integration |
-| **_[Member 2 Name]_** | Frontend Next.js UI/UX, map-first Control Room, Ambulance Driver live GPS & Hospital Finder, authentication & demo flows |
+| Component | Description | Cost |
+|---|---|---|
+| Chennai Demo Dataset | 9 hospitals, 12 ambulances, 4 incidents | Free |
+| OpenStreetMap | Map tiles and geographical data | Free / ODbL |
+| Leaflet | Interactive maps | Open Source |
+| Overpass API | Hospital discovery | Free public API, rate-limited |
+| OSRM | Road distance and ETA | Free / Self-hostable |
+| Supabase | PostgreSQL database hosting | Free tier |
+| PostGIS | Spatial database extension | Open Source |
+
+### Synthetic Demo Data
+
+The repository includes an idempotent Chennai demonstration dataset:
+
+- 9 hospitals (`DEMO-CHN-H01` to `DEMO-CHN-H09`).
+- 12 ambulances (`DEMO-CHN-A01` to `DEMO-CHN-A12`).
+- 4 incidents (`DEMO-INC-CHN-001` to `DEMO-INC-CHN-004`).
+- Hospital capabilities, equipment, and specialist information.
+
+All seeded records are marked `is_simulated = TRUE`.
+
+---
+
+## 10. Testing and Results
+
+The following checks were reported during development:
+
+| Validation | Result |
+|---|---|
+| Backend TypeScript | PASS – 0 errors |
+| Backend ESLint | PASS – 0 errors, 0 warnings |
+| Backend Build | PASS – 0 errors |
+| Backend Unit Tests | PASS – 77/77 tests |
+| Frontend TypeScript | PASS – 0 errors |
+| Database Migrations | PASS – 11/11 applied |
+| PostGIS Connectivity | PASS – Version 3.3 |
+| Demo Seed Idempotency | PASS – No duplicate rows |
+| Overpass Hospital Discovery | PASS – 39 mapped hospitals in the tested Chennai 10 km query |
+| GPS Simulator | PASS – 12 simulated ambulances updated through Socket.IO |
+| Demo Authentication | PASS – 6/6 roles returned HTTP 200 |
+
+*These are development validation results, not independent clinical or production certification.*
+
+---
+
+## 11. Limitations and Future Scope
+
+### Current Limitations
+
+- The application uses simulated Chennai emergency data.
+- It is not connected to the real 108 ambulance dispatch network.
+- Public OpenStreetMap data does not reliably provide live ICU bed availability, specialist duty schedules, or emergency ward readiness.
+- Hospital readiness requires explicit phone or portal confirmation.
+- OSRM routing is non-traffic-aware.
+- Public Overpass services may experience rate limits or temporary outages.
+- Browser GPS accuracy depends on device hardware and permissions.
+
+### Future Enhancements
+
+1. Integration with authorized ambulance dispatch networks.
+2. Direct hospital integration for real-time bed and facility availability.
+3. Verified hospital specialist availability.
+4. Traffic-aware emergency routing.
+5. Multilingual emergency communication.
+6. Improved offline GPS and communication support.
+7. Secure integration with authorized hospital information systems.
+8. Production-grade security audits and deployment infrastructure.
+
+---
+
+## 12. Prototype Disclaimer
+
+RescueChain is an academic decision-support prototype developed using simulated Chennai demonstration data.
+
+It is not connected to the live 108 ambulance dispatch network or real hospital Electronic Health Records (EHRs). Hospital recommendations depend on available capability information and readiness evidence.
+
+It is not a replacement for professional medical judgment, emergency dispatch procedures, or direct hospital confirmation.
+
+---
+
+## 13. Project Links
+
+- **GitHub Repository:** https://github.com/Semmozhi2008-04-13/Rescuechain-IIT-madras-
+- **Demo Video:** [Add demo video link]
+- **Pitch Deck:** [Add presentation link]
+- **Research References:** [Add relevant research paper links]
+
+---
+
+## 14. Team Members and Contributions
+
+RescueChain was developed by a four-member team, with each member responsible for a major technical component of the platform.
+
+### 1. Semmozhi A – Frontend Development & System Integration
+
+**Primary Responsibility: Frontend Architecture and User Experience**
+
+- Developed the Next.js and React frontend architecture.
+- Designed and implemented the Control Room dashboard.
+- Developed the Ambulance Driver interface and Hospital Finder UI.
+- Integrated Leaflet and OpenStreetMap for interactive maps.
+- Implemented responsive dashboards and role-based navigation.
+- Integrated frontend components with backend REST APIs.
+- Coordinated frontend and backend integration.
+
+### 2. Abinaya R – Backend Development & Database Engineering
+
+**Primary Responsibility: Backend Architecture and Data Management**
+
+- Developed backend services using Node.js, Express.js, and TypeScript.
+- Designed PostgreSQL database structures.
+- Implemented Supabase database connectivity.
+- Developed PostGIS spatial queries and location-based database operations.
+- Managed database migrations and Chennai demo seed data.
+- Implemented authentication and role-based API authorization.
+- Maintained database consistency and audit history.
+
+### 3. Megha Shree R – Hospital Recommendation & Clinical Requirements
+
+**Primary Responsibility: Capability-Based Hospital Discovery**
+
+- Designed the patient-specific medical requirement workflow.
+- Developed hospital capability matching logic.
+- Implemented mandatory specialty and facility filtering.
+- Worked on hospital readiness classification and evidence-based ranking.
+- Integrated nearby hospital discovery through Overpass API.
+- Contributed to referral tracking and hospital verification workflows.
+- Worked on recommendation logic using road distance, ETA, and capability matches.
+
+### 4. Bhavani M – Real-Time Coordination & Quality Engineering
+
+**Primary Responsibility: Ambulance Tracking and System Reliability**
+
+- Implemented real-time ambulance location coordination.
+- Worked on browser-based GPS tracking and location updates.
+- Developed Socket.IO event integration.
+- Contributed to ambulance dispatch and assignment workflows.
+- Integrated OSRM routing and navigation support.
+- Performed API, integration, and unit testing.
+- Validated system workflows, error handling, and demo reliability.
+
+---
+
+## 15. Acknowledgement
+
+We sincerely thank our institution, faculty mentors, and everyone who supported us in developing RescueChain.
+
+This project reflects our collaborative effort to explore how geospatial technologies, real-time communication, and capability-based decision support can improve emergency healthcare logistics and post-crash response coordination.
+
+**Built with the goal of reducing emergency response delays and helping patients reach the right care at the right time.**
+
+---
+
+### RescueChain – Beyond the Nearest Hospital. Towards the Right Emergency Care.
