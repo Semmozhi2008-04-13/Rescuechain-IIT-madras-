@@ -209,7 +209,7 @@ export function ControlRoomLeafletMap({
     }
 
     const map = L.map(container, {
-      center: [12.9716, 77.5946],
+      center: [13.0418, 80.2341],
       zoom: 12,
       scrollWheelZoom: true,
       zoomControl: true,

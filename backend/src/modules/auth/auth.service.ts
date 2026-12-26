@@ -187,7 +187,7 @@ export class AuthService {
       throw AppError.badRequest('Selected role is invalid', 'INVALID_ROLE');
     }
 
-    let existing = await this.opts.usersRepo.findByEmail(demoProfile.email);
+    const existing = await this.opts.usersRepo.findByEmail(demoProfile.email);
     if (existing && !existing.isActive) {
       throw AppError.forbidden('Demo account is deactivated', 'ACCOUNT_INACTIVE');
     }

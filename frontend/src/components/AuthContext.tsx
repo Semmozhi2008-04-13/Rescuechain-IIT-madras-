@@ -58,6 +58,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     try {
       await authService.logout();
+    } catch {
+      // Clear local session state cleanly even if the network/rate-limiter rejects logout.
     } finally {
       disconnectRescueChainSocket();
       setUser(null);

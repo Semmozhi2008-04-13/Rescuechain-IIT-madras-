@@ -78,10 +78,49 @@ export class RecommendationsService {
       );
     }
 
+    // Resolve routing & discovery origin (honor AMBULANCE_CURRENT when live GPS exists)
+    let originLat = incident.latitude;
+    let originLng = incident.longitude;
+    let effectiveOriginType: 'INCIDENT_SCENE' | 'AMBULANCE_CURRENT' = 'INCIDENT_SCENE';
+    let originAmbulanceId: string | undefined;
+
+    if (input.originType === 'AMBULANCE_CURRENT') {
+      const ambRes = await this.pool.query<{
+        ambulance_id: string;
+        latitude: number;
+        longitude: number;
+      }>(
+        `
+        SELECT
+          aa.ambulance_id,
+          ST_Y(acl.location::geometry) AS latitude,
+          ST_X(acl.location::geometry) AS longitude
+        FROM ambulance_assignments aa
+        JOIN ambulance_current_locations acl ON acl.ambulance_id = aa.ambulance_id
+        WHERE aa.incident_id = $1
+          AND aa.is_primary = TRUE
+          AND aa.status NOT IN ('COMPLETED', 'REASSIGNED', 'CANCELLED')
+        LIMIT 1
+        `,
+        [incidentId],
+      );
+      const ambRow = ambRes.rows[0];
+      if (ambRow && Number.isFinite(ambRow.latitude) && Number.isFinite(ambRow.longitude)) {
+        originLat = ambRow.latitude;
+        originLng = ambRow.longitude;
+        effectiveOriginType = 'AMBULANCE_CURRENT';
+        originAmbulanceId = ambRow.ambulance_id;
+      } else {
+        warnings.push(
+          'No active ambulance GPS position found; fell back to INCIDENT_SCENE as the routing origin.',
+        );
+      }
+    }
+
     // Step 1: Spatial discovery (PostGIS GIST-indexed ST_DWithin)
     const nearby = await this.hospitalsRepo.findNearbyWithCapabilities(
-      incident.latitude,
-      incident.longitude,
+      originLat,
+      originLng,
       input.searchRadiusMeters,
     );
 
@@ -102,9 +141,10 @@ export class RecommendationsService {
     const routing = await this.routingService.calculateAndPersistRoutes(
       incidentId,
       {
-        latitude: incident.latitude,
-        longitude: incident.longitude,
-        type: 'INCIDENT_SCENE',
+        latitude: originLat,
+        longitude: originLng,
+        type: effectiveOriginType,
+        ...(originAmbulanceId ? { ambulanceId: originAmbulanceId } : {}),
       },
       eligibleTargets,
     );
@@ -175,7 +215,7 @@ export class RecommendationsService {
           incidentId,
           currentClinical?.id ?? null,
           input.searchRadiusMeters,
-          input.originType,
+          effectiveOriginType,
           actor.id,
           RECOMMENDATION_ALGORITHM_VERSION,
           readinessTtlMinutes,

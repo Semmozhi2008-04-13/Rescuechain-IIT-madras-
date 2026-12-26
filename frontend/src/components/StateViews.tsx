@@ -15,10 +15,10 @@ import { AlertCircle, AlertTriangle, Inbox, RefreshCw } from 'lucide-react';
 
 export function LoadingState({ message = 'Loading live data...' }: { message?: string }) {
   return (
-    <Center py={12}>
+    <Center py={12} role="status" aria-live="polite">
       <Stack align="center" spacing={3}>
-        <Spinner size="md" color="blue.500" />
-        <Text fontSize="sm" color="gray.600">
+        <Spinner size="md" color="blue.500" thickness="3px" />
+        <Text fontSize="sm" color="gray.600" fontWeight="medium">
           {message}
         </Text>
       </Stack>
@@ -34,21 +34,36 @@ export function ErrorState({
   onRetry?: () => void;
 }) {
   return (
-    <Box p={5} borderRadius="lg" bg="red.50" borderWidth="1px" borderColor="red.200">
+    <Box
+      p={4}
+      borderRadius="lg"
+      bg="red.50"
+      borderWidth="1px"
+      borderColor="red.200"
+      role="alert"
+    >
       <HStack align="flex-start" justify="space-between" wrap="wrap" gap={3}>
         <HStack align="flex-start" spacing={3}>
-          <AlertCircle color="#c53030" size={20} />
+          <Box mt={0.5} flexShrink={0}>
+            <AlertCircle color="#c53030" size={18} />
+          </Box>
           <Box>
             <Heading size="xs" color="red.800">
-              Unable to load data
+              Action could not be completed
             </Heading>
-            <Text fontSize="sm" color="red.700" mt={1}>
+            <Text fontSize="sm" color="red.700" mt={0.5}>
               {message}
             </Text>
           </Box>
         </HStack>
         {onRetry && (
-          <Button size="sm" colorScheme="red" variant="outline" leftIcon={<RefreshCw size={14} />} onClick={onRetry}>
+          <Button
+            size="sm"
+            colorScheme="red"
+            variant="outline"
+            leftIcon={<RefreshCw size={14} />}
+            onClick={onRetry}
+          >
             Retry
           </Button>
         )}
@@ -66,7 +81,7 @@ export function EmptyState({
 }) {
   return (
     <Box
-      p={8}
+      p={6}
       borderRadius="lg"
       borderWidth="1px"
       borderStyle="dashed"
@@ -75,11 +90,11 @@ export function EmptyState({
       textAlign="center"
     >
       <Stack align="center" spacing={2}>
-        <Inbox size={26} color="#718096" />
-        <Heading size="xs" color="gray.700">
+        <Inbox size={24} color="#64748b" />
+        <Heading size="xs" color="gray.800">
           {title}
         </Heading>
-        <Text fontSize="sm" color="gray.500">
+        <Text fontSize="xs" color="gray.500" maxW="xs">
           {description}
         </Text>
       </Stack>
@@ -87,35 +102,124 @@ export function EmptyState({
   );
 }
 
+const STATUS_DOT_COLOR: Record<string, string> = {
+  green: '#16a34a',
+  orange: '#ea580c',
+  red: '#dc2626',
+  blue: '#2563eb',
+  gray: '#64748b',
+};
+
+function formatStatusLabel(status: string): string {
+  return status
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 export function StatusBadge({ status }: { status: string }) {
   let colorScheme = 'gray';
-  if (['CONFIRMED_READY', 'ACCEPTED', 'AVAILABLE', 'COMPLETED', 'HANDOVER_COMPLETED', 'FRESH', 'SUCCESS'].includes(status)) {
+  if (
+    [
+      'CONFIRMED_READY',
+      'ACCEPTED',
+      'AVAILABLE',
+      'COMPLETED',
+      'HANDOVER_COMPLETED',
+      'HANDOVER_COMPLETE',
+      'FRESH',
+      'SUCCESS',
+      'CLOSED',
+    ].includes(status)
+  ) {
     colorScheme = 'green';
-  } else if (['CONDITIONALLY_READY', 'CONDITIONALLY_ACCEPTED', 'STALE', 'PENDING_CALLBACK', 'HIGH', 'SENT', 'VIEWED', 'PLANNED'].includes(status)) {
+  } else if (
+    [
+      'CONDITIONALLY_READY',
+      'CONDITIONALLY_ACCEPTED',
+      'STALE',
+      'PENDING_CALLBACK',
+      'HIGH',
+      'MODERATE',
+      'SENT',
+      'VIEWED',
+      'PLANNED',
+      'REPORTED',
+    ].includes(status)
+  ) {
     colorScheme = 'orange';
-  } else if (['CRITICAL', 'NOT_READY', 'REJECTED', 'CANCELLED', 'OFFLINE', 'ABORTED', 'DENIED', 'FAILURE'].includes(status)) {
+  } else if (
+    [
+      'CRITICAL',
+      'NOT_READY',
+      'REJECTED',
+      'CANCELLED',
+      'OFFLINE',
+      'ABORTED',
+      'DENIED',
+      'FAILURE',
+    ].includes(status)
+  ) {
     colorScheme = 'red';
-  } else if (['ASSIGNED', 'EN_ROUTE_TO_SCENE', 'ON_SCENE', 'EN_ROUTE_TO_HOSPITAL', 'SELECTED_AS_DESTINATION', 'IN_TRANSIT', 'COORDINATING_DESTINATION'].includes(status)) {
+  } else if (
+    [
+      'ASSIGNED',
+      'AMBULANCE_ASSIGNED',
+      'EN_ROUTE_TO_SCENE',
+      'ON_SCENE',
+      'TRANSPORTING',
+      'EN_ROUTE_TO_HOSPITAL',
+      'AT_HOSPITAL',
+      'ARRIVED_AT_HOSPITAL',
+      'SELECTED_AS_DESTINATION',
+      'DESTINATION_SELECTED',
+      'IN_TRANSIT',
+      'COORDINATING_DESTINATION',
+      'LOW',
+    ].includes(status)
+  ) {
     colorScheme = 'blue';
   }
-  return <Badge colorScheme={colorScheme}>{status}</Badge>;
+
+  return (
+    <Badge
+      colorScheme={colorScheme}
+      fontSize="0.62rem"
+      display="inline-flex"
+      alignItems="center"
+      gap={1.5}
+      role="status"
+    >
+      <Box
+        w="6px"
+        h="6px"
+        borderRadius="full"
+        bg={STATUS_DOT_COLOR[colorScheme]}
+        aria-hidden="true"
+        flexShrink={0}
+      />
+      {formatStatusLabel(status)}
+    </Badge>
+  );
 }
 
 export function SimulatedTag({ isSimulated }: { isSimulated?: boolean }) {
   if (!isSimulated) return null;
   return (
-    <Badge colorScheme="yellow" variant="solid" fontSize="0.65rem">
-      SIMULATED
+    <Badge colorScheme="yellow" variant="solid" fontSize="0.6rem">
+      SIM
     </Badge>
   );
 }
 
 export function DisclaimerBanner({ text }: { text: string }) {
   return (
-    <Box p={3} borderRadius="md" bg="amber.50" borderWidth="1px" borderColor="orange.200" className="bg-amber-50">
+    <Box p={3} borderRadius="lg" bg="orange.50" borderWidth="1px" borderColor="orange.200">
       <HStack align="flex-start" spacing={2}>
-        <AlertTriangle size={16} color="#b45309" />
-        <Text fontSize="xs" color="orange.900">
+        <Box mt={0.5} flexShrink={0}>
+          <AlertTriangle size={15} color="#b45309" />
+        </Box>
+        <Text fontSize="xs" color="orange.900" lineHeight={1.5}>
           {text}
         </Text>
       </HStack>

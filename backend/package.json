@@ -22,9 +22,12 @@
     "db:rollback:all": "tsx src/db/migrateCli.ts down:all",
     "db:status": "tsx src/db/migrateCli.ts status",
     "db:seed": "tsx src/db/migrateCli.ts seed",
+    "db:seed:demo": "tsx src/db/seedChennaiDemo.ts",
     "db:reset": "tsx src/db/migrateCli.ts reset"
   },
   "dependencies": {
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.121.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

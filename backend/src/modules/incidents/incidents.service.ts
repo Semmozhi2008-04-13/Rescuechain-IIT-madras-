@@ -51,6 +51,26 @@ function isPgUniqueViolation(error: unknown): boolean {
   );
 }
 
+export interface IncidentLifecycleEvent {
+  type:
+    | 'incident:created'
+    | 'incident:status_changed'
+    | 'ambulance:assigned'
+    | 'assignment:status_changed';
+  incidentId: string;
+  incidentCode?: string;
+  ambulanceId?: string | null;
+  previousAmbulanceId?: string | null;
+  hospitalId?: string | null;
+  assignmentId?: string;
+  status?: string;
+  fromStatus?: string | null;
+  toStatus?: string;
+  severityLevel?: string;
+  isSimulated?: boolean;
+  timestamp: string;
+}
+
 export class IncidentsService {
   constructor(
     private readonly pool: Pool,
@@ -58,13 +78,14 @@ export class IncidentsService {
     private readonly ambulancesRepo: AmbulancesRepository,
     private readonly usersRepo: UsersRepository,
     private readonly auditService: AuditService,
+    private readonly onLifecycleEvent?: (event: IncidentLifecycleEvent) => void,
   ) {}
 
   async createIncident(
     input: CreateIncidentInput,
     actor: RequestActor,
   ): Promise<IncidentDetail> {
-    return withTransaction(this.pool, async (client) => {
+    const created = await withTransaction(this.pool, async (client) => {
       const incident = await this.incidentsRepo.create(input, actor.id, client);
 
       await this.incidentsRepo.insertStatusHistory(
@@ -118,6 +139,18 @@ export class IncidentsService {
         statusHistory,
       };
     });
+
+    this.onLifecycleEvent?.({
+      type: 'incident:created',
+      incidentId: created.id,
+      incidentCode: created.incidentCode,
+      status: created.status,
+      severityLevel: created.severityLevel,
+      isSimulated: created.isSimulated,
+      timestamp: new Date().toISOString(),
+    });
+
+    return created;
   }
 
   async listIncidents(
@@ -156,11 +189,13 @@ export class IncidentsService {
     input: UpdateIncidentStatusInput,
     actor: RequestActor,
   ): Promise<IncidentDetail> {
+    let previousStatus: IncidentStatus | null = null;
     await withTransaction(this.pool, async (client) => {
       const incident = await this.incidentsRepo.findByIdForUpdate(incidentId, client);
       if (!incident) {
         throw AppError.notFound('Incident not found', 'INCIDENT_NOT_FOUND');
       }
+      previousStatus = incident.status;
 
       if (!isIncidentTransitionAllowed(incident.status, input.status)) {
         throw AppError.conflict(
@@ -216,7 +251,19 @@ export class IncidentsService {
       );
     });
 
-    return this.getIncidentDetails(incidentId);
+    const details = await this.getIncidentDetails(incidentId);
+    this.onLifecycleEvent?.({
+      type: 'incident:status_changed',
+      incidentId: details.id,
+      incidentCode: details.incidentCode,
+      ambulanceId: details.activePrimaryAssignment?.ambulanceId ?? null,
+      hospitalId: details.selectedHospitalId,
+      fromStatus: previousStatus,
+      toStatus: input.status,
+      status: input.status,
+      timestamp: new Date().toISOString(),
+    });
+    return details;
   }
 
   async assignAmbulance(
@@ -225,7 +272,7 @@ export class IncidentsService {
     actor: RequestActor,
   ): Promise<AmbulanceAssignmentRecord> {
     try {
-      return await withTransaction(this.pool, async (client) => {
+      const createdAssignment = await withTransaction(this.pool, async (client) => {
         const incident = await this.incidentsRepo.findByIdForUpdate(incidentId, client);
         if (!incident) {
           throw AppError.notFound('Incident not found', 'INCIDENT_NOT_FOUND');
@@ -325,6 +372,17 @@ export class IncidentsService {
           ambulanceType: ambulance.ambulanceType,
         };
       });
+
+      this.onLifecycleEvent?.({
+        type: 'ambulance:assigned',
+        incidentId,
+        ambulanceId: createdAssignment.ambulanceId,
+        assignmentId: createdAssignment.id,
+        status: createdAssignment.status,
+        timestamp: new Date().toISOString(),
+      });
+
+      return createdAssignment;
     } catch (error) {
       if (isPgUniqueViolation(error)) {
         throw AppError.conflict(
@@ -345,7 +403,7 @@ export class IncidentsService {
     newAssignment: AmbulanceAssignmentRecord;
   }> {
     try {
-      return await withTransaction(this.pool, async (client) => {
+      const updatedResult = await withTransaction(this.pool, async (client) => {
         const incident = await this.incidentsRepo.findByIdForUpdate(incidentId, client);
         if (!incident) {
           throw AppError.notFound('Incident not found', 'INCIDENT_NOT_FOUND');
@@ -486,6 +544,18 @@ export class IncidentsService {
           },
         };
       });
+
+      this.onLifecycleEvent?.({
+        type: 'ambulance:assigned',
+        incidentId,
+        ambulanceId: updatedResult.newAssignment.ambulanceId,
+        previousAmbulanceId: updatedResult.previousAssignment?.ambulanceId ?? null,
+        assignmentId: updatedResult.newAssignment.id,
+        status: updatedResult.newAssignment.status,
+        timestamp: new Date().toISOString(),
+      });
+
+      return updatedResult;
     } catch (error) {
       if (isPgUniqueViolation(error)) {
         throw AppError.conflict(
@@ -502,11 +572,13 @@ export class IncidentsService {
     input: UpdateAssignmentStatusInput,
     actor: RequestActor,
   ): Promise<AmbulanceAssignmentRecord> {
-    return withTransaction(this.pool, async (client) => {
+    let previousAssignmentStatus: AssignmentStatus | null = null;
+    const updated = await withTransaction(this.pool, async (client) => {
       const assignment = await this.incidentsRepo.findAssignmentByIdForUpdate(assignmentId, client);
       if (!assignment) {
         throw AppError.notFound('Assignment not found', 'ASSIGNMENT_NOT_FOUND');
       }
+      previousAssignmentStatus = assignment.status;
 
       const isControlRoomOrAdmin =
         actor.roles.includes('ADMIN') || actor.roles.includes('CONTROL_ROOM_OPERATOR');
@@ -594,6 +666,21 @@ export class IncidentsService {
 
       return updated;
     });
+
+    const parentIncident = await this.incidentsRepo.findById(updated.incidentId);
+    this.onLifecycleEvent?.({
+      type: 'assignment:status_changed',
+      incidentId: updated.incidentId,
+      ambulanceId: updated.ambulanceId,
+      hospitalId: parentIncident?.selectedHospitalId ?? null,
+      assignmentId: updated.id,
+      fromStatus: previousAssignmentStatus,
+      toStatus: updated.status,
+      status: updated.status,
+      timestamp: new Date().toISOString(),
+    });
+
+    return updated;
   }
 
   async getAssignmentHistory(incidentId: string): Promise<AmbulanceAssignmentRecord[]> {

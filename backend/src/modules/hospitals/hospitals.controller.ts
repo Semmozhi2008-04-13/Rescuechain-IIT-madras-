@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { fetchNearbyOsmHospitals } from '../../integrations/overpass.client';
 import { sendSuccess } from '../../utils/response';
 import type { RequestActor } from '../users/users.service';
 import type { HospitalsService } from './hospitals.service';
@@ -69,6 +70,20 @@ export class HospitalsController {
       radiusMeters: q.radiusMeters,
       mandatoryCapabilities: q.capabilityCodes ?? [],
       preferredCapabilities: q.preferredCodes ?? [],
+    });
+    sendSuccess(req, res, result, 200);
+  };
+
+  discoverOsmNearby = async (req: Request, res: Response): Promise<void> => {
+    const q = req.query as unknown as {
+      lat: number;
+      lng: number;
+      radiusMeters: number;
+    };
+    const result = await fetchNearbyOsmHospitals({
+      latitude: q.lat,
+      longitude: q.lng,
+      radiusMeters: q.radiusMeters,
     });
     sendSuccess(req, res, result, 200);
   };

@@ -69,6 +69,11 @@ export const envSchema = z
     DB_IDLE_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
     DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(500).default(5000),
     DB_SSL: booleanFromString.default('false'),
+    DB_SSL_CA_PATH: z
+      .string()
+      .trim()
+      .transform((value) => (value.length > 0 ? value : undefined))
+      .optional(),
 
     CORS_ALLOWED_ORIGINS: originsSchema,
 

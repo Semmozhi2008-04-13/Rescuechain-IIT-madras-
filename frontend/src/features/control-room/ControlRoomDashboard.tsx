@@ -32,7 +32,6 @@ import {
 } from '@chakra-ui/react';
 import {
   Bell,
-  Building2,
   Crosshair,
   MapPin,
   Plus,
@@ -56,19 +55,14 @@ import {
 } from '@/lib/gpsTypes';
 import {
   ambulancesService,
-  hospitalsService,
+  demoSimulatorService,
   incidentsService,
-  referralsService,
+  type DemoSimulatorStatus,
 } from '@/lib/services/apiServices';
 import {
   extractApiErrorMessage,
-  type ClinicalRequirementRecord,
-  type HospitalSummary,
   type IncidentDetail,
   type IncidentSummary,
-  type RankedRecommendationItem,
-  type RecommendationRunResult,
-  type ReferralRecord,
 } from '@/lib/services/contracts';
 import { getRescueChainSocket } from '@/lib/socketClient';
 
@@ -91,8 +85,8 @@ const createIncidentSchema = z.object({
   landmark: z.string().trim().max(150).optional(),
   callerSummary: z.string().trim().max(500).optional(),
   patientCount: z.coerce.number().int().min(1).max(500),
-  patientAgeGroup: z.enum(['', 'NEONATE', 'INFANT', 'CHILD', 'ADULT', 'ELDERLY', 'UNKNOWN']).optional(),
-  patientSexCode: z.enum(['', 'MALE', 'FEMALE', 'OTHER', 'UNKNOWN']).optional(),
+  patientAgeGroup: z.enum(['', 'NEONATE', 'INFANT', 'PEDIATRIC', 'ADULT', 'ELDERLY', 'UNKNOWN']).optional(),
+  patientSexCode: z.enum(['', 'F', 'M', 'O', 'UNKNOWN']).optional(),
   isSimulated: z.boolean().default(true),
 });
 
@@ -115,104 +109,26 @@ function formatDistance(meters: number | null | undefined): string {
   return `${(meters / 1000).toFixed(1)} km`;
 }
 
-function formatDuration(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined) return 'Unavailable';
-  const mins = Math.max(1, Math.round(seconds / 60));
-  return `${mins} min`;
-}
-
-function RecommendationGroup({
-  title,
-  colorScheme,
-  items,
-}: {
-  title: string;
-  colorScheme: string;
-  items: RankedRecommendationItem[];
-}) {
-  if (items.length === 0) return null;
-  return (
-    <Box>
-      <HStack justify="space-between" mb={1.5}>
-        <Text fontSize="xs" fontWeight="bold" textTransform="uppercase" color={`${colorScheme}.700`}>
-          {title}
-        </Text>
-        <Badge colorScheme={colorScheme} fontSize="0.65rem">
-          {items.length}
-        </Badge>
-      </HStack>
-      <Stack spacing={2}>
-        {items.map((item) => (
-          <Box
-            key={item.hospital.id}
-            p={2.5}
-            borderRadius="md"
-            borderWidth="1px"
-            borderColor="gray.200"
-            bg="white"
-          >
-            <HStack justify="space-between" align="start" spacing={2}>
-              <Box>
-                <HStack spacing={1} wrap="wrap">
-                  <Text fontSize="xs" fontWeight="bold" color="gray.900">
-                    {item.rankPosition !== null ? `#${item.rankPosition} ` : ''}
-                    {item.hospital.name}
-                  </Text>
-                  <SimulatedTag isSimulated={item.hospital.isSimulated} />
-                </HStack>
-                <Text fontSize="xs" color="gray.500">
-                  Trauma: {item.hospital.traumaLevel} · Directory cap: {item.mandatoryMatchedCount}/{item.mandatoryTotalCount}
-                </Text>
-              </Box>
-              <Badge
-                colorScheme={
-                  item.verificationFreshness === 'FRESH'
-                    ? 'green'
-                    : item.verificationFreshness === 'STALE'
-                      ? 'orange'
-                      : 'gray'
-                }
-                fontSize="0.6rem"
-              >
-                {item.verificationFreshness === 'NONE'
-                  ? 'UNVERIFIED'
-                  : `${item.verificationFreshness}`}
-              </Badge>
-            </HStack>
-            <HStack spacing={3} mt={1.5} fontSize="xs" color="gray.600" wrap="wrap">
-              <span>Straight-line: {formatDistance(item.straightLineDistanceMeters)}</span>
-              <span>
-                Road ETA:{' '}
-                {item.roadDurationSeconds !== null
-                  ? `${formatDuration(item.roadDurationSeconds)} (no traffic)`
-                  : 'OSRM unavailable'}
-              </span>
-            </HStack>
-            <Text fontSize="0.7rem" color="gray.500" mt={1}>
-              {item.inclusionOrExclusionReason}
-            </Text>
-          </Box>
-        ))}
-      </Stack>
-    </Box>
-  );
-}
-
+/**
+ * Control Room Dashboard — strictly scoped to:
+ * 1. Emergency registration & accident location pinning
+ * 2. Nearby live ambulance discovery by GPS distance
+ * 3. Dispatch, reassignment & live ambulance/incident tracking
+ *
+ * Hospital discovery, capability matching, and destination selection live on the
+ * Ambulance Crew Dashboard (/ambulance).
+ */
 export function ControlRoomDashboard() {
   const [incidents, setIncidents] = useState<IncidentSummary[]>([]);
   const [ambulances, setAmbulances] = useState<AmbulanceWithLocation[]>([]);
   const [availableAmbulances, setAvailableAmbulances] = useState<AmbulanceWithLocation[]>([]);
-  const [hospitals, setHospitals] = useState<HospitalSummary[]>([]);
 
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<IncidentDetail | null>(null);
-  const [clinicalReq, setClinicalReq] = useState<ClinicalRequirementRecord | null>(null);
-  const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
-  const [recommendation, setRecommendation] = useState<RecommendationRunResult | null>(null);
 
   const [filterMode, setFilterMode] = useState<'ACTIVE' | 'ALL'>('ACTIVE');
+  const [searchQuery, setSearchQuery] = useState('');
   const [reportMode, setReportMode] = useState(false);
-  const [showHospitals, setShowHospitals] = useState(true);
   const [followAssigned, setFollowAssigned] = useState(false);
   const [focusTarget, setFocusTarget] = useState<MapFocusTarget | null>(null);
 
@@ -222,8 +138,8 @@ export function ControlRoomDashboard() {
 
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [recLoading, setRecLoading] = useState(false);
   const [assignLoading, setAssignLoading] = useState(false);
+  const [closingIncident, setClosingIncident] = useState(false);
   const [gpsPicking, setGpsPicking] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
@@ -231,23 +147,30 @@ export function ControlRoomDashboard() {
   const [socketState, setSocketState] = useState<SocketState>('connecting');
   const [notificationCount, setNotificationCount] = useState(0);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [simStatus, setSimStatus] = useState<DemoSimulatorStatus | null>(null);
+  const [simLoading, setSimLoading] = useState(false);
   const [, setClockTick] = useState(0);
 
   const lastTimestampByAmbulanceRef = useRef<Map<string, number>>(new Map());
   const followAssignedRef = useRef(followAssigned);
   const selectedAssignedAmbIdRef = useRef<string | null>(null);
+  const selectedIncidentIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     followAssignedRef.current = followAssigned;
   }, [followAssigned]);
+
+  useEffect(() => {
+    selectedIncidentIdRef.current = selectedIncidentId;
+  }, [selectedIncidentId]);
 
   const form = useForm<CreateIncidentFormValues>({
     resolver: zodResolver(createIncidentSchema),
     defaultValues: {
       incidentType: 'ROAD_TRAFFIC_ACCIDENT',
       severityLevel: 'CRITICAL',
-      latitude: 12.9716,
-      longitude: 77.5946,
+      latitude: 13.0418,
+      longitude: 80.2341,
       patientCount: 1,
       patientAgeGroup: '',
       patientSexCode: '',
@@ -265,16 +188,16 @@ export function ControlRoomDashboard() {
   const loadSnapshot = useCallback(async () => {
     setError(null);
     try {
-      const [incList, ambList, availList, hospList] = await Promise.all([
+      const [incList, ambList, availList, sim] = await Promise.all([
         incidentsService.list({ limit: 100 }),
         ambulancesService.list(),
         ambulancesService.listAvailable(),
-        hospitalsService.list(),
+        demoSimulatorService.status().catch(() => null),
       ]);
       setIncidents(incList);
       setAmbulances(ambList);
       setAvailableAmbulances(availList);
-      setHospitals(hospList);
+      setSimStatus(sim);
       setLastSyncAt(new Date().toISOString());
 
       for (const amb of ambList) {
@@ -300,16 +223,9 @@ export function ControlRoomDashboard() {
 
   const loadIncidentContext = useCallback(async (incidentId: string) => {
     setDetailLoading(true);
-    setRecommendation(null);
     try {
-      const [detail, req, refs] = await Promise.all([
-        incidentsService.getById(incidentId),
-        incidentsService.getClinicalRequirements(incidentId).catch(() => null),
-        referralsService.list({ incidentId }).catch(() => []),
-      ]);
+      const detail = await incidentsService.getById(incidentId);
       setSelectedDetail(detail);
-      setClinicalReq(req);
-      setReferrals(refs);
     } catch (err) {
       setError(extractApiErrorMessage(err, 'Failed to load incident details'));
     } finally {
@@ -326,8 +242,6 @@ export function ControlRoomDashboard() {
       void loadIncidentContext(selectedIncidentId);
     } else {
       setSelectedDetail(null);
-      setClinicalReq(null);
-      setReferrals([]);
     }
   }, [selectedIncidentId, loadIncidentContext]);
 
@@ -346,7 +260,7 @@ export function ControlRoomDashboard() {
     [incidents, selectedIncidentId],
   );
 
-  // Socket.IO live ambulance GPS updates + reconnection sync
+  // Socket.IO live ambulance GPS + incident/assignment lifecycle updates
   useEffect(() => {
     const socket = getRescueChainSocket();
 
@@ -360,13 +274,8 @@ export function ControlRoomDashboard() {
       void loadSnapshot();
     };
 
-    const handleDisconnect = () => {
-      setSocketState('disconnected');
-    };
-
-    const handleConnectError = () => {
-      setSocketState('error');
-    };
+    const handleDisconnect = () => setSocketState('disconnected');
+    const handleConnectError = () => setSocketState('error');
 
     const handleLocationUpdated = (event: AmbulanceLocationBroadcastEvent) => {
       const incomingTs = new Date(event.recordedAt).getTime();
@@ -410,10 +319,44 @@ export function ControlRoomDashboard() {
       }
     };
 
+    const handleLifecycleEvent = (event: {
+      type: string;
+      incidentId: string;
+      incidentCode?: string;
+      status?: string;
+    }) => {
+      setNotificationCount((c) => c + 1);
+      setLastSyncAt(new Date().toISOString());
+      if (event.type === 'incident:created' && event.incidentCode) {
+        setActionMessage(`New emergency received: ${event.incidentCode}`);
+      } else if (event.type === 'assignment:status_changed' && event.status) {
+        setActionMessage(`Ambulance status updated: ${event.status.replace(/_/g, ' ')}.`);
+      } else if (event.type === 'incident:status_changed' && event.status) {
+        setActionMessage(`Incident status updated: ${event.status.replace(/_/g, ' ')}.`);
+      } else if (event.type === 'ambulance:assigned') {
+        setActionMessage('Ambulance assignment updated.');
+      }
+      void loadSnapshot();
+      if (event.incidentId === selectedIncidentIdRef.current) {
+        void loadIncidentContext(event.incidentId);
+      }
+    };
+
+    const events = [
+      'incident:created',
+      'incident:status_changed',
+      'ambulance:assigned',
+      'assignment:status_changed',
+      'destination:selected',
+    ] as const;
+
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('connect_error', handleConnectError);
     socket.on('ambulance:location_updated', handleLocationUpdated);
+    for (const evt of events) {
+      socket.on(evt, handleLifecycleEvent);
+    }
 
     if (socket.connected) {
       handleConnect();
@@ -428,22 +371,55 @@ export function ControlRoomDashboard() {
       socket.off('disconnect', handleDisconnect);
       socket.off('connect_error', handleConnectError);
       socket.off('ambulance:location_updated', handleLocationUpdated);
+      for (const evt of events) {
+        socket.off(evt, handleLifecycleEvent);
+      }
     };
-  }, [loadSnapshot]);
+  }, [loadSnapshot, loadIncidentContext]);
 
-  // Refresh GPS freshness badges every 10s
   useEffect(() => {
     const timer = setInterval(() => setClockTick((t) => t + 1), 10_000);
     return () => clearInterval(timer);
   }, []);
 
-  const visibleIncidents = useMemo(
-    () =>
+  const visibleIncidents = useMemo(() => {
+    const base =
       filterMode === 'ACTIVE'
         ? incidents.filter((i) => i.status !== 'CLOSED' && i.status !== 'CANCELLED')
-        : incidents,
-    [incidents, filterMode],
-  );
+        : incidents;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (i) =>
+        i.incidentCode.toLowerCase().includes(q) ||
+        i.addressSummary.toLowerCase().includes(q) ||
+        i.incidentType.toLowerCase().includes(q),
+    );
+  }, [incidents, filterMode, searchQuery]);
+
+  const sortedAvailableAmbulances = useMemo(() => {
+    if (!selectedDetail) {
+      return availableAmbulances.map((amb) => ({ amb, dist: null as number | null }));
+    }
+    return [...availableAmbulances]
+      .map((amb) => ({
+        amb,
+        dist: amb.currentLocation
+          ? haversineMeters(
+              amb.currentLocation.latitude,
+              amb.currentLocation.longitude,
+              selectedDetail.latitude,
+              selectedDetail.longitude,
+            )
+          : null,
+      }))
+      .sort((a, b) => {
+        if (a.dist === null && b.dist === null) return 0;
+        if (a.dist === null) return 1;
+        if (b.dist === null) return -1;
+        return a.dist - b.dist;
+      });
+  }, [availableAmbulances, selectedDetail]);
 
   const handleSelectIncident = useCallback(
     (incidentId: string) => {
@@ -560,25 +536,25 @@ export function ControlRoomDashboard() {
     }
   };
 
-  const handleEvaluateHospitals = async () => {
+  const handleCloseIncident = async () => {
     if (!selectedIncidentId) return;
-    setRecLoading(true);
+    setClosingIncident(true);
     setError(null);
+    setActionMessage(null);
     try {
-      const result = await incidentsService.runRecommendations(selectedIncidentId, 25000);
-      setRecommendation(result);
+      await incidentsService.updateStatus(
+        selectedIncidentId,
+        'CLOSED',
+        'Closed by Control Room after completed handover',
+      );
+      setActionMessage('Emergency closed successfully.');
+      await Promise.all([loadSnapshot(), loadIncidentContext(selectedIncidentId)]);
     } catch (err) {
-      setError(extractApiErrorMessage(err, 'Failed to evaluate nearby hospitals'));
+      setError(extractApiErrorMessage(err, 'Failed to close emergency'));
     } finally {
-      setRecLoading(false);
+      setClosingIncident(false);
     }
   };
-
-  const hospitalNameById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const h of hospitals) map.set(h.id, h.name);
-    return map;
-  }, [hospitals]);
 
   const draftLocation = useMemo(() => {
     if (!reportMode) return null;
@@ -602,19 +578,44 @@ export function ControlRoomDashboard() {
     ? getClientLocationFreshness(assignedAmbulance.currentLocation.recordedAt)
     : null;
 
-  if (loading) return <LoadingState message="Initializing live control room map..." />;
+  if (loading) return <LoadingState message="Initializing live dispatch map..." />;
 
   const socketBadgeColor =
-    socketState === 'connected'
-      ? 'green'
-      : socketState === 'connecting'
-        ? 'yellow'
-        : 'red';
+    socketState === 'connected' ? 'green' : socketState === 'connecting' ? 'yellow' : 'red';
+
+  const handleSimAction = async (action: 'start' | 'pause' | 'reset') => {
+    setSimLoading(true);
+    setError(null);
+    try {
+      const next = await demoSimulatorService[action]();
+      setSimStatus(next);
+      setActionMessage(
+        action === 'start'
+          ? 'DEMO GPS Simulator started (moving simulated units).'
+          : action === 'pause'
+            ? 'DEMO GPS Simulator paused.'
+            : 'DEMO GPS Simulator reset to home stations.',
+      );
+      if (action === 'reset') {
+        await loadSnapshot();
+      }
+    } catch (err) {
+      setError(extractApiErrorMessage(err, `Failed to ${action} demo simulator`));
+    } finally {
+      setSimLoading(false);
+    }
+  };
 
   const activeCount = incidents.filter((i) => i.status !== 'CLOSED' && i.status !== 'CANCELLED').length;
+  const dispatchedCount = ambulances.filter((a) =>
+    ['ASSIGNED', 'EN_ROUTE_TO_SCENE', 'ON_SCENE'].includes(a.status),
+  ).length;
+  const transportingCount = ambulances.filter((a) =>
+    ['EN_ROUTE_TO_HOSPITAL', 'AT_HOSPITAL'].includes(a.status),
+  ).length;
 
   return (
-    <Flex direction="column" h={{ base: 'auto', lg: 'calc(100vh - 64px)' }} bg="gray.100">
+    <Flex direction="column" h={{ base: 'auto', lg: 'calc(100vh - 54px)' }} bg="gray.100">
       {/* Compact Operational Status Strip */}
       <Flex
         bg="white"
@@ -632,26 +633,46 @@ export function ControlRoomDashboard() {
             <Icon as={socketState === 'connected' ? Wifi : WifiOff} boxSize={3} />
             {socketState === 'connected' ? 'LIVE SOCKET' : socketState.toUpperCase()}
           </Badge>
-          <Text fontSize="xs" color="gray.600">
-            <strong>{activeCount}</strong> active · <strong>{availableAmbulances.length}</strong> units available
+          <Text fontSize="xs" color="gray.700">
+            <strong>{ambulances.length}</strong> total ·{' '}
+            <strong>{availableAmbulances.length}</strong> avail ·{' '}
+            <strong>{dispatchedCount}</strong> dispatched ·{' '}
+            <strong>{transportingCount}</strong> transporting ·{' '}
+            <strong>{activeCount}</strong> active incidents
           </Text>
           {lastSyncAt && (
-            <Text fontSize="xs" color="gray.400" display={{ base: 'none', md: 'inline' }}>
+            <Text fontSize="xs" color="gray.400" display={{ base: 'none', xl: 'inline' }}>
               Synced {new Date(lastSyncAt).toLocaleTimeString()}
             </Text>
           )}
         </HStack>
 
         <HStack spacing={2} wrap="wrap">
-          <Button
-            size="xs"
-            variant={showHospitals ? 'solid' : 'outline'}
-            colorScheme={showHospitals ? 'blue' : 'gray'}
-            leftIcon={<Building2 size={13} />}
-            onClick={() => setShowHospitals((v) => !v)}
-          >
-            Hospitals
-          </Button>
+          {simStatus !== null && (
+            <HStack spacing={1} bg="orange.50" px={2} py={0.5} borderRadius="md" borderWidth="1px" borderColor="orange.200">
+              <Badge colorScheme={simStatus.running ? 'green' : 'orange'} fontSize="0.58rem">
+                {simStatus.running ? `SIM ON (${simStatus.tickCount})` : 'SIM PAUSED'}
+              </Badge>
+              <Button
+                size="xs"
+                h="22px"
+                colorScheme={simStatus.running ? 'orange' : 'green'}
+                isLoading={simLoading}
+                onClick={() => void handleSimAction(simStatus.running ? 'pause' : 'start')}
+              >
+                {simStatus.running ? 'Pause' : 'Start Sim'}
+              </Button>
+              <Button
+                size="xs"
+                h="22px"
+                variant="ghost"
+                isLoading={simLoading}
+                onClick={() => void handleSimAction('reset')}
+              >
+                Reset
+              </Button>
+            </HStack>
+          )}
           <Button
             size="xs"
             variant={followAssigned ? 'solid' : 'outline'}
@@ -718,13 +739,8 @@ export function ControlRoomDashboard() {
         </Box>
       )}
 
-      {/* Three-Panel Map-First Workspace */}
-      <Grid
-        flex={1}
-        minH={0}
-        templateColumns={{ base: '1fr', lg: '290px 1fr 370px' }}
-        gap={0}
-      >
+      {/* Three-Panel Map-First Dispatch Workspace */}
+      <Grid flex={1} minH={0} templateColumns={{ base: '1fr', lg: '290px 1fr 360px' }} gap={0}>
         {/* LEFT PANEL: Emergency Cases */}
         <Flex
           direction="column"
@@ -749,7 +765,16 @@ export function ControlRoomDashboard() {
               Report Emergency
             </Button>
 
-            <HStack mt={2.5} spacing={1}>
+            <Input
+              mt={2.5}
+              size="xs"
+              placeholder="Search code, type, or location..."
+              aria-label="Search emergency cases"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+
+            <HStack mt={2} spacing={1}>
               <Button
                 flex={1}
                 size="xs"
@@ -825,19 +850,19 @@ export function ControlRoomDashboard() {
           </Box>
         </Flex>
 
-        {/* CENTRE: Main Interactive Map */}
+        {/* CENTRE: Live Ambulance & Incident Map (NO hospital recommendation controls here) */}
         <Box position="relative" minH={{ base: '420px', lg: '0' }} bg="gray.200">
           <ControlRoomLeafletMap
             ambulances={ambulances}
             incidents={visibleIncidents}
-            hospitals={hospitals}
+            hospitals={[]}
             selectedIncidentId={reportMode ? null : selectedIncidentId}
             assignedAmbulanceId={reportMode ? null : assignedAmbulanceId}
-            confirmedHospitalId={reportMode ? null : selectedDetail?.selectedHospitalId ?? null}
+            confirmedHospitalId={null}
             pickLocationMode={reportMode}
             draftLocation={draftLocation}
             focusTarget={focusTarget}
-            showHospitals={showHospitals}
+            showHospitals={false}
             onSelectIncident={handleSelectIncident}
             onPickLocation={handlePickMapLocation}
             height="100%"
@@ -867,7 +892,7 @@ export function ControlRoomDashboard() {
             </Box>
           )}
 
-          {/* Compact floating map legend */}
+          {/* Compact legend */}
           <Box
             position="absolute"
             bottom={3}
@@ -897,26 +922,14 @@ export function ControlRoomDashboard() {
                 <span>Stale GPS</span>
               </HStack>
               <HStack spacing={1}>
-                <Box
-                  w={3.5}
-                  h={3.5}
-                  borderRadius="sm"
-                  bg="blue.800"
-                  color="white"
-                  fontWeight="bold"
-                  display="flex"
-                  alignItems="center"
-                  justifyContent="center"
-                >
-                  H
-                </Box>
-                <span>Hospital (Dir.)</span>
+                <Box w={2.5} h={2.5} borderRadius="full" bg="red.600" />
+                <span>Offline</span>
               </HStack>
             </HStack>
           </Box>
         </Box>
 
-        {/* RIGHT PANEL: Report Emergency Form OR Selected Emergency Details */}
+        {/* RIGHT PANEL: Report Emergency OR Incident Dispatch & Tracking */}
         <Flex
           direction="column"
           bg="white"
@@ -950,47 +963,31 @@ export function ControlRoomDashboard() {
 
                   <HStack spacing={2}>
                     <FormControl isInvalid={Boolean(form.formState.errors.latitude)}>
-                      <FormLabel fontSize="xs" mb={1}>
-                        Latitude
-                      </FormLabel>
+                      <FormLabel fontSize="xs" mb={1}>Latitude</FormLabel>
                       <Input size="sm" type="number" step="any" {...form.register('latitude')} />
                       <FormErrorMessage>{form.formState.errors.latitude?.message}</FormErrorMessage>
                     </FormControl>
                     <FormControl isInvalid={Boolean(form.formState.errors.longitude)}>
-                      <FormLabel fontSize="xs" mb={1}>
-                        Longitude
-                      </FormLabel>
+                      <FormLabel fontSize="xs" mb={1}>Longitude</FormLabel>
                       <Input size="sm" type="number" step="any" {...form.register('longitude')} />
                       <FormErrorMessage>{form.formState.errors.longitude?.message}</FormErrorMessage>
                     </FormControl>
                   </HStack>
 
                   <FormControl isInvalid={Boolean(form.formState.errors.addressSummary)}>
-                    <FormLabel fontSize="xs" mb={1}>
-                      Address / Scene Description
-                    </FormLabel>
-                    <Input
-                      size="sm"
-                      placeholder="Road, junction, or area"
-                      {...form.register('addressSummary')}
-                    />
-                    <FormErrorMessage>
-                      {form.formState.errors.addressSummary?.message}
-                    </FormErrorMessage>
+                    <FormLabel fontSize="xs" mb={1}>Address / Scene Description</FormLabel>
+                    <Input size="sm" placeholder="Road, junction, or area" {...form.register('addressSummary')} />
+                    <FormErrorMessage>{form.formState.errors.addressSummary?.message}</FormErrorMessage>
                   </FormControl>
 
                   <FormControl>
-                    <FormLabel fontSize="xs" mb={1}>
-                      Landmark (optional)
-                    </FormLabel>
+                    <FormLabel fontSize="xs" mb={1}>Landmark (optional)</FormLabel>
                     <Input size="sm" placeholder="Nearby building / signal" {...form.register('landmark')} />
                   </FormControl>
 
                   <HStack spacing={2}>
                     <FormControl isInvalid={Boolean(form.formState.errors.incidentType)}>
-                      <FormLabel fontSize="xs" mb={1}>
-                        Type
-                      </FormLabel>
+                      <FormLabel fontSize="xs" mb={1}>Type</FormLabel>
                       <Select size="sm" {...form.register('incidentType')}>
                         <option value="ROAD_TRAFFIC_ACCIDENT">Road Traffic Accident</option>
                         <option value="CARDIAC_EMERGENCY">Cardiac Emergency</option>
@@ -1002,9 +999,7 @@ export function ControlRoomDashboard() {
                       </Select>
                     </FormControl>
                     <FormControl>
-                      <FormLabel fontSize="xs" mb={1}>
-                        Severity
-                      </FormLabel>
+                      <FormLabel fontSize="xs" mb={1}>Severity</FormLabel>
                       <Select size="sm" {...form.register('severityLevel')}>
                         <option value="CRITICAL">CRITICAL</option>
                         <option value="HIGH">HIGH</option>
@@ -1015,46 +1010,33 @@ export function ControlRoomDashboard() {
                   </HStack>
 
                   <FormControl>
-                    <FormLabel fontSize="xs" mb={1}>
-                      Caller Details (optional)
-                    </FormLabel>
-                    <Textarea
-                      size="sm"
-                      rows={2}
-                      placeholder="Caller name / phone / brief note"
-                      {...form.register('callerSummary')}
-                    />
+                    <FormLabel fontSize="xs" mb={1}>Caller Details (optional)</FormLabel>
+                    <Textarea size="sm" rows={2} placeholder="Caller name / phone / brief note" {...form.register('callerSummary')} />
                   </FormControl>
 
                   <HStack spacing={2}>
                     <FormControl isInvalid={Boolean(form.formState.errors.patientCount)}>
-                      <FormLabel fontSize="xs" mb={1}>
-                        Patients
-                      </FormLabel>
+                      <FormLabel fontSize="xs" mb={1}>Patients</FormLabel>
                       <Input size="sm" type="number" min={1} {...form.register('patientCount')} />
                     </FormControl>
                     <FormControl>
-                      <FormLabel fontSize="xs" mb={1}>
-                        Age Group
-                      </FormLabel>
+                      <FormLabel fontSize="xs" mb={1}>Age Group</FormLabel>
                       <Select size="sm" {...form.register('patientAgeGroup')}>
                         <option value="">Unknown</option>
                         <option value="NEONATE">Neonate</option>
                         <option value="INFANT">Infant</option>
-                        <option value="CHILD">Child</option>
+                        <option value="PEDIATRIC">Pediatric</option>
                         <option value="ADULT">Adult</option>
                         <option value="ELDERLY">Elderly</option>
                       </Select>
                     </FormControl>
                     <FormControl>
-                      <FormLabel fontSize="xs" mb={1}>
-                        Sex
-                      </FormLabel>
+                      <FormLabel fontSize="xs" mb={1}>Sex</FormLabel>
                       <Select size="sm" {...form.register('patientSexCode')}>
                         <option value="">Unknown</option>
-                        <option value="MALE">Male</option>
-                        <option value="FEMALE">Female</option>
-                        <option value="OTHER">Other</option>
+                        <option value="F">Female</option>
+                        <option value="M">Male</option>
+                        <option value="O">Other</option>
                       </Select>
                     </FormControl>
                   </HStack>
@@ -1063,13 +1045,7 @@ export function ControlRoomDashboard() {
                     Mark as simulated / demo emergency
                   </Checkbox>
 
-                  <Button
-                    type="submit"
-                    colorScheme="red"
-                    size="sm"
-                    isLoading={form.formState.isSubmitting}
-                    w="full"
-                  >
+                  <Button type="submit" colorScheme="red" size="sm" isLoading={form.formState.isSubmitting} w="full">
                     Register & Pin Emergency
                   </Button>
                 </Stack>
@@ -1079,7 +1055,7 @@ export function ControlRoomDashboard() {
             <Box p={6}>
               <EmptyState
                 title="Select an emergency"
-                description="Choose a case from the left panel or click a marker on the map to inspect details, dispatch units, and evaluate hospitals."
+                description="Choose an emergency from the left panel or click a marker on the map to dispatch an ambulance."
               />
             </Box>
           ) : detailLoading && !selectedDetail ? (
@@ -1088,7 +1064,6 @@ export function ControlRoomDashboard() {
             </Box>
           ) : (
             <Flex direction="column" flex={1} minH={0}>
-              {/* Selected case header */}
               <Box p={4} borderBottomWidth="1px" borderColor="gray.100">
                 <HStack justify="space-between" align="start">
                   <Box>
@@ -1102,27 +1077,25 @@ export function ControlRoomDashboard() {
                   </Box>
                   <StatusBadge status={selectedIncidentSummary.severityLevel} />
                 </HStack>
-                <HStack spacing={2} mt={2}>
+                <HStack spacing={2} mt={2} wrap="wrap">
                   <StatusBadge status={selectedDetail?.status ?? selectedIncidentSummary.status} />
-                  {selectedDetail?.selectedHospitalId && (
-                    <Badge colorScheme="teal" fontSize="0.65rem">
-                      Dest:{' '}
-                      {hospitalNameById.get(selectedDetail.selectedHospitalId) ?? 'Selected Hospital'}
-                    </Badge>
+                  {selectedDetail?.status === 'HANDOVER_COMPLETE' && (
+                    <Button size="xs" colorScheme="green" isLoading={closingIncident} onClick={() => void handleCloseIncident()}>
+                      Close Emergency
+                    </Button>
                   )}
                 </HStack>
               </Box>
 
-              {/* Contextual detail tabs */}
               <Tabs size="sm" colorScheme="blue" display="flex" flexDirection="column" flex={1} minH={0}>
                 <TabList px={3} borderBottomWidth="1px" borderColor="gray.100">
                   <Tab fontWeight="medium">Overview</Tab>
                   <Tab fontWeight="medium">Dispatch</Tab>
-                  <Tab fontWeight="medium">Hospitals</Tab>
+                  <Tab fontWeight="medium">Timeline</Tab>
                 </TabList>
 
                 <TabPanels flex={1} overflowY="auto">
-                  {/* TAB 1: Overview & Patient Assessment */}
+                  {/* TAB 1: Overview */}
                   <TabPanel p={4}>
                     <Stack spacing={4}>
                       <Box>
@@ -1138,8 +1111,7 @@ export function ControlRoomDashboard() {
                           </Text>
                         )}
                         <Text fontSize="xs" color="gray.500" mt={0.5}>
-                          {selectedIncidentSummary.latitude.toFixed(5)},{' '}
-                          {selectedIncidentSummary.longitude.toFixed(5)}
+                          {selectedIncidentSummary.latitude.toFixed(5)}, {selectedIncidentSummary.longitude.toFixed(5)}
                         </Text>
                       </Box>
 
@@ -1150,74 +1122,28 @@ export function ControlRoomDashboard() {
                           Caller & Patient Summary
                         </Text>
                         <Stack spacing={1} mt={1} fontSize="xs" color="gray.700">
-                          <Text>
-                            <strong>Patients:</strong>{' '}
-                            {selectedDetail?.patientCount ?? selectedIncidentSummary.patientCount}
-                          </Text>
+                          <Text><strong>Patients:</strong> {selectedDetail?.patientCount ?? selectedIncidentSummary.patientCount}</Text>
                           {selectedDetail?.patientAgeGroup && (
-                            <Text>
-                              <strong>Age Group:</strong> {selectedDetail.patientAgeGroup}
-                            </Text>
+                            <Text><strong>Age Group:</strong> {selectedDetail.patientAgeGroup}</Text>
                           )}
                           {selectedDetail?.patientSexCode && (
-                            <Text>
-                              <strong>Sex:</strong> {selectedDetail.patientSexCode}
-                            </Text>
+                            <Text><strong>Sex:</strong> {selectedDetail.patientSexCode}</Text>
                           )}
-                          <Text>
-                            <strong>Caller:</strong>{' '}
-                            {selectedDetail?.callerSummary || 'Not recorded'}
-                          </Text>
+                          <Text><strong>Caller:</strong> {selectedDetail?.callerSummary || 'Not recorded'}</Text>
                         </Stack>
                       </Box>
 
-                      <Divider />
-
-                      <Box>
-                        <Text fontSize="xs" fontWeight="bold" color="gray.500" textTransform="uppercase">
-                          Clinical Requirements (Medical Staff)
+                      <Box p={3} bg="blue.50" borderRadius="md" borderWidth="1px" borderColor="blue.100">
+                        <Text fontSize="xs" color="blue.900">
+                          <strong>Workflow separation:</strong> Control Room dispatches the nearest
+                          available ambulance. Hospital discovery and destination selection are
+                          handled by the ambulance crew after patient takeover.
                         </Text>
-                        {clinicalReq ? (
-                          <Box mt={1.5} p={2.5} bg="gray.50" borderRadius="md" borderWidth="1px">
-                            <HStack spacing={2} wrap="wrap" mb={1}>
-                              <Badge colorScheme="purple">v{clinicalReq.versionNumber}</Badge>
-                              <Badge>{clinicalReq.consciousnessLevel}</Badge>
-                              {clinicalReq.airwayConcern && <Badge colorScheme="red">Airway</Badge>}
-                              {clinicalReq.oxygenRequired && <Badge colorScheme="blue">Oxygen</Badge>}
-                              {clinicalReq.ventilatorLikelyNeeded && (
-                                <Badge colorScheme="orange">Ventilator</Badge>
-                              )}
-                            </HStack>
-                            {clinicalReq.stabilizationNotes && (
-                              <Text fontSize="xs" color="gray.700" mt={1}>
-                                {clinicalReq.stabilizationNotes}
-                              </Text>
-                            )}
-                            {clinicalReq.requiredCapabilities.length > 0 && (
-                              <HStack spacing={1} wrap="wrap" mt={2}>
-                                {clinicalReq.requiredCapabilities.map((cap) => (
-                                  <Badge
-                                    key={cap.capabilityId}
-                                    colorScheme={cap.priority === 'MANDATORY' ? 'red' : 'gray'}
-                                    fontSize="0.6rem"
-                                  >
-                                    {cap.capabilityName ?? cap.capabilityCode ?? 'Capability'} ({cap.priority})
-                                  </Badge>
-                                ))}
-                              </HStack>
-                            )}
-                          </Box>
-                        ) : (
-                          <Text fontSize="xs" color="gray.500" mt={1}>
-                            No patient assessment submitted yet. Only authorized medical staff can
-                            record clinical requirements.
-                          </Text>
-                        )}
                       </Box>
                     </Stack>
                   </TabPanel>
 
-                  {/* TAB 2: Ambulance Dispatch & Live GPS */}
+                  {/* TAB 2: Ambulance Dispatch */}
                   <TabPanel p={4}>
                     <Stack spacing={4}>
                       {selectedDetail?.activePrimaryAssignment ? (
@@ -1235,7 +1161,7 @@ export function ControlRoomDashboard() {
                           </Text>
                           {assignedAmbulance?.currentLocation ? (
                             <Stack spacing={1} mt={2} fontSize="xs" color="gray.800">
-                              <HStack spacing={1.5}>
+                              <HStack spacing={1.5} wrap="wrap">
                                 <Badge
                                   colorScheme={
                                     assignedFreshness?.freshness === 'FRESH'
@@ -1260,9 +1186,7 @@ export function ControlRoomDashboard() {
                                 {assignedAmbulance.currentLocation.longitude.toFixed(5)}
                               </Text>
                               <Text>
-                                Distance to scene:{' '}
-                                <strong>{formatDistance(ambulanceDistanceToScene)}</strong>{' '}
-                                (straight-line)
+                                Distance to scene: <strong>{formatDistance(ambulanceDistanceToScene)}</strong> (straight-line)
                               </Text>
                             </Stack>
                           ) : (
@@ -1279,56 +1203,45 @@ export function ControlRoomDashboard() {
                         </Box>
                       )}
 
-                      {!selectedDetail?.activePrimaryAssignment &&
-                        selectedDetail?.status === 'REPORTED' && (
-                          <Stack spacing={2}>
-                            <Text fontSize="xs" fontWeight="bold" color="gray.500" textTransform="uppercase">
-                              Assign Available Ambulance
+                      {!selectedDetail?.activePrimaryAssignment && selectedDetail?.status === 'REPORTED' && (
+                        <Stack spacing={2}>
+                          <Text fontSize="xs" fontWeight="bold" color="gray.500" textTransform="uppercase">
+                            Dispatch Nearest Available Ambulance
+                          </Text>
+                          {availableAmbulances.length === 0 ? (
+                            <Text fontSize="xs" color="orange.600">
+                              No ambulances are currently marked AVAILABLE.
                             </Text>
-                            {availableAmbulances.length === 0 ? (
-                              <Text fontSize="xs" color="orange.600">
-                                No ambulances are currently marked AVAILABLE.
-                              </Text>
-                            ) : (
-                              <>
-                                <Select
-                                  size="sm"
-                                  placeholder="Select available unit"
-                                  value={assignUnitId}
-                                  onChange={(e) => setAssignUnitId(e.target.value)}
-                                >
-                                  {availableAmbulances.map((amb) => {
-                                    const dist =
-                                      amb.currentLocation && selectedDetail
-                                        ? haversineMeters(
-                                            amb.currentLocation.latitude,
-                                            amb.currentLocation.longitude,
-                                            selectedDetail.latitude,
-                                            selectedDetail.longitude,
-                                          )
-                                        : null;
-                                    return (
-                                      <option key={amb.id} value={amb.id}>
-                                        {amb.callSign} ({amb.ambulanceType})
-                                        {dist !== null ? ` · ${formatDistance(dist)}` : ''}
-                                        {amb.isSimulated ? ' [SIM]' : ''}
-                                      </option>
-                                    );
-                                  })}
-                                </Select>
-                                <Button
-                                  size="sm"
-                                  colorScheme="blue"
-                                  isDisabled={!assignUnitId}
-                                  isLoading={assignLoading}
-                                  onClick={() => void handleAssignAmbulance()}
-                                >
-                                  Dispatch Ambulance
-                                </Button>
-                              </>
-                            )}
-                          </Stack>
-                        )}
+                          ) : (
+                            <>
+                              <Select
+                                size="sm"
+                                placeholder="Select available unit"
+                                value={assignUnitId}
+                                onChange={(e) => setAssignUnitId(e.target.value)}
+                              >
+                                {sortedAvailableAmbulances.map(({ amb, dist }, idx) => (
+                                  <option key={amb.id} value={amb.id}>
+                                    {idx === 0 && dist !== null ? '★ Nearest: ' : ''}
+                                    {amb.callSign} ({amb.ambulanceType})
+                                    {dist !== null ? ` · ${formatDistance(dist)}` : ''}
+                                    {amb.isSimulated ? ' [SIM]' : ''}
+                                  </option>
+                                ))}
+                              </Select>
+                              <Button
+                                size="sm"
+                                colorScheme="blue"
+                                isDisabled={!assignUnitId}
+                                isLoading={assignLoading}
+                                onClick={() => void handleAssignAmbulance()}
+                              >
+                                Dispatch Ambulance
+                              </Button>
+                            </>
+                          )}
+                        </Stack>
+                      )}
 
                       {selectedDetail?.activePrimaryAssignment &&
                         availableAmbulances.length > 0 &&
@@ -1346,9 +1259,10 @@ export function ControlRoomDashboard() {
                                 value={reassignUnitId}
                                 onChange={(e) => setReassignUnitId(e.target.value)}
                               >
-                                {availableAmbulances.map((amb) => (
+                                {sortedAvailableAmbulances.map(({ amb, dist }) => (
                                   <option key={amb.id} value={amb.id}>
                                     {amb.callSign} ({amb.ambulanceType})
+                                    {dist !== null ? ` · ${formatDistance(dist)}` : ''}
                                   </option>
                                 ))}
                               </Select>
@@ -1374,104 +1288,32 @@ export function ControlRoomDashboard() {
                     </Stack>
                   </TabPanel>
 
-                  {/* TAB 3: Hospitals, Recommendations & Acceptance */}
+                  {/* TAB 3: Status History Timeline */}
                   <TabPanel p={4}>
-                    <Stack spacing={4}>
-                      <Button
-                        size="sm"
-                        colorScheme="blue"
-                        isLoading={recLoading}
-                        onClick={() => void handleEvaluateHospitals()}
-                      >
-                        Evaluate Nearby Hospitals
-                      </Button>
-
-                      <Box p={2} bg="gray.50" borderRadius="md" borderWidth="1px" borderColor="gray.200">
-                        <Text fontSize="0.7rem" color="gray.600">
-                          Recommendations use filter-first capability matching, then evidence tier
-                          and travel time. Directory profiles are <strong>NOT verified live</strong>.
-                        </Text>
-                      </Box>
-
-                      {recommendation && (
-                        <Stack spacing={3}>
-                          {!recommendation.osrmAvailable && (
-                            <Box p={2} bg="orange.50" borderRadius="md" borderWidth="1px" borderColor="orange.200">
-                              <Text fontSize="0.7rem" color="orange.800">
-                                OSRM road routing server unavailable — showing straight-line
-                                distances only (no fake road ETAs).
+                    {!selectedDetail?.statusHistory?.length ? (
+                      <EmptyState
+                        title="No status events yet"
+                        description="Lifecycle changes and reasons will appear here as the emergency progresses."
+                      />
+                    ) : (
+                      <Stack spacing={3}>
+                        {[...selectedDetail.statusHistory].reverse().map((entry) => (
+                          <Box key={entry.id} pl={3} borderLeftWidth="2px" borderColor="blue.400">
+                            <HStack justify="space-between" wrap="wrap" gap={1}>
+                              <StatusBadge status={entry.toStatus} />
+                              <Text fontSize="0.65rem" color="gray.400">
+                                {new Date(entry.changedAt).toLocaleString()}
                               </Text>
-                            </Box>
-                          )}
-                          <RecommendationGroup
-                            title="Verified Ready"
-                            colorScheme="green"
-                            items={recommendation.verifiedReady}
-                          />
-                          <RecommendationGroup
-                            title="Conditionally Ready"
-                            colorScheme="teal"
-                            items={recommendation.conditionallyReady}
-                          />
-                          <RecommendationGroup
-                            title="Unverified / Stale"
-                            colorScheme="orange"
-                            items={recommendation.unverifiedOrStale}
-                          />
-                          <RecommendationGroup
-                            title="Not Ready"
-                            colorScheme="red"
-                            items={recommendation.notReady}
-                          />
-                          <RecommendationGroup
-                            title="Excluded (Missing Capability)"
-                            colorScheme="gray"
-                            items={recommendation.excluded}
-                          />
-                        </Stack>
-                      )}
-
-                      <Divider />
-
-                      <Box>
-                        <Text fontSize="xs" fontWeight="bold" color="gray.500" textTransform="uppercase" mb={2}>
-                          Hospital Acceptance / Referrals ({referrals.length})
-                        </Text>
-                        {referrals.length === 0 ? (
-                          <Text fontSize="xs" color="gray.500">
-                            No referrals sent for this emergency yet. Use the Coordination view to
-                            verify readiness and send referral requests.
-                          </Text>
-                        ) : (
-                          <Stack spacing={2}>
-                            {referrals.map((ref) => (
-                              <Box key={ref.id} p={2.5} borderWidth="1px" borderRadius="md">
-                                <HStack justify="space-between">
-                                  <Text fontSize="xs" fontWeight="bold">
-                                    {hospitalNameById.get(ref.hospitalId) ?? ref.referralCode}
-                                  </Text>
-                                  <StatusBadge status={ref.status} />
-                                </HStack>
-                                <Text fontSize="0.7rem" color="gray.500" mt={0.5}>
-                                  {ref.referralCode}
-                                  {ref.isSimulatedHospitalResponse ? ' · SIMULATED RESPONSE' : ''}
-                                </Text>
-                                {ref.rejectionReason && (
-                                  <Text fontSize="xs" color="red.600" mt={1}>
-                                    Rejection reason: {ref.rejectionReason}
-                                  </Text>
-                                )}
-                              </Box>
-                            ))}
-                          </Stack>
-                        )}
-                      </Box>
-
-                      <Text fontSize="0.65rem" color="gray.400">
-                        Live push gap: hospital acceptance and referral changes currently update on
-                        Sync/reconnect (only ambulance GPS events are broadcast by Socket.IO).
-                      </Text>
-                    </Stack>
+                            </HStack>
+                            {entry.reason && (
+                              <Text fontSize="xs" color="gray.600" mt={1}>
+                                {entry.reason}
+                              </Text>
+                            )}
+                          </Box>
+                        ))}
+                      </Stack>
+                    )}
                   </TabPanel>
                 </TabPanels>
               </Tabs>

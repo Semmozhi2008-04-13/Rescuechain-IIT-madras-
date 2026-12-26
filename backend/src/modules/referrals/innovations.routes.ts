@@ -30,8 +30,22 @@ import {
   withdrawReferralBodySchema,
 } from './referrals.types';
 
+import type { WorkflowRealtimeEvent } from '../../realtime/socketServer';
+
 const incidentIdParam = z.object({ id: z.string().uuid() });
 const uuidIdParam = z.object({ id: z.string().uuid() });
+const sendReferralBodySchema = z
+  .object({ notes: z.string().trim().max(500).optional() })
+  .optional();
+
+function isHospitalOnlyUser(user: NonNullable<Request['user']>): boolean {
+  return (
+    user.roles.includes('HOSPITAL_REPRESENTATIVE') &&
+    !user.roles.includes('ADMIN') &&
+    !user.roles.includes('CONTROL_ROOM_OPERATOR') &&
+    !user.roles.includes('EMERGENCY_COORDINATOR')
+  );
+}
 
 function extractActor(req: Request): RequestActor {
   return {
@@ -52,6 +66,7 @@ export function createIncidentWorkflowRouter(deps: {
   recommendationsService: RecommendationsService;
   referralsService: ReferralsService;
   auditService: AuditService;
+  onWorkflowEvent?: (event: WorkflowRealtimeEvent) => void;
 }): Router {
   const router = Router();
   router.use(deps.authenticate);
@@ -104,6 +119,11 @@ export function createIncidentWorkflowRouter(deps: {
         );
         return record;
       });
+      deps.onWorkflowEvent?.({
+        type: 'clinical_requirement:submitted',
+        incidentId,
+        timestamp: new Date().toISOString(),
+      });
       sendSuccess(req, res, created, 201);
     }),
   );
@@ -133,6 +153,13 @@ export function createIncidentWorkflowRouter(deps: {
         req.body,
         extractActor(req),
       );
+      deps.onWorkflowEvent?.({
+        type: 'verification:recorded',
+        incidentId: req.params.id as string,
+        hospitalId: created.hospitalId,
+        status: created.responseStatus,
+        timestamp: new Date().toISOString(),
+      });
       sendSuccess(req, res, created, 201);
     }),
   );
@@ -140,22 +167,39 @@ export function createIncidentWorkflowRouter(deps: {
   // --- Filter-First, Rank-Second Recommendation Engine (NEVER auto-selects destination) ---
   router.post(
     '/:id/recommendations',
-    requireRoles('EMERGENCY_COORDINATOR', 'CONTROL_ROOM_OPERATOR'),
+    requireRoles(
+      'EMERGENCY_COORDINATOR',
+      'CONTROL_ROOM_OPERATOR',
+      'AMBULANCE_DRIVER',
+      'MEDICAL_STAFF',
+    ),
     validateRequest({ params: incidentIdParam, body: runRecommendationsBodySchema }),
+    requireIncidentScope((req) => req.params.id as string, deps.scopeChecks),
     asyncHandler(async (req, res) => {
       const result = await deps.recommendationsService.generate(
         req.params.id as string,
         req.body,
         extractActor(req),
       );
+      deps.onWorkflowEvent?.({
+        type: 'recommendation:generated',
+        incidentId: req.params.id as string,
+        timestamp: new Date().toISOString(),
+      });
       sendSuccess(req, res, result, 201);
     }),
   );
 
   router.get(
     '/:id/recommendations',
-    requireRoles('EMERGENCY_COORDINATOR', 'CONTROL_ROOM_OPERATOR'),
+    requireRoles(
+      'EMERGENCY_COORDINATOR',
+      'CONTROL_ROOM_OPERATOR',
+      'AMBULANCE_DRIVER',
+      'MEDICAL_STAFF',
+    ),
     validateRequest({ params: incidentIdParam }),
+    requireIncidentScope((req) => req.params.id as string, deps.scopeChecks),
     asyncHandler(async (req, res) => {
       const runs = await deps.recommendationsService.listRuns(req.params.id as string);
       sendSuccess(req, res, runs, 200);
@@ -165,14 +209,28 @@ export function createIncidentWorkflowRouter(deps: {
   // --- Explicit HUMAN Final Destination Selection ---
   router.post(
     '/:id/select-destination',
-    requireRoles('EMERGENCY_COORDINATOR', 'CONTROL_ROOM_OPERATOR'),
+    requireRoles(
+      'EMERGENCY_COORDINATOR',
+      'CONTROL_ROOM_OPERATOR',
+      'AMBULANCE_DRIVER',
+      'MEDICAL_STAFF',
+    ),
     validateRequest({ params: incidentIdParam, body: selectDestinationBodySchema }),
+    requireIncidentScope((req) => req.params.id as string, deps.scopeChecks),
     asyncHandler(async (req, res) => {
       const result = await deps.referralsService.selectDestination(
         req.params.id as string,
         req.body,
         extractActor(req),
       );
+      deps.onWorkflowEvent?.({
+        type: 'destination:selected',
+        incidentId: req.params.id as string,
+        hospitalId: req.body.hospitalId,
+        referralId: req.body.referralId ?? null,
+        status: 'DESTINATION_SELECTED',
+        timestamp: new Date().toISOString(),
+      });
       sendSuccess(req, res, result, 200);
     }),
   );
@@ -183,19 +241,22 @@ export function createIncidentWorkflowRouter(deps: {
 export function createReferralsRouter(
   referralsService: ReferralsService,
   authenticate: RequestHandler,
+  onWorkflowEvent?: (event: WorkflowRealtimeEvent) => void,
 ): Router {
   const router = Router();
   router.use(authenticate);
 
   router.get(
     '/',
+    requireRoles(
+      'ADMIN',
+      'CONTROL_ROOM_OPERATOR',
+      'EMERGENCY_COORDINATOR',
+      'HOSPITAL_REPRESENTATIVE',
+    ),
     asyncHandler(async (req, res) => {
       const user = req.user!;
-      const isHospitalOnly =
-        user.roles.includes('HOSPITAL_REPRESENTATIVE') &&
-        !user.roles.includes('ADMIN') &&
-        !user.roles.includes('CONTROL_ROOM_OPERATOR') &&
-        !user.roles.includes('EMERGENCY_COORDINATOR');
+      const isHospitalOnly = isHospitalOnlyUser(user);
 
       const hospitalId = isHospitalOnly
         ? (user.hospitalId ?? undefined)
@@ -217,13 +278,7 @@ export function createReferralsRouter(
     asyncHandler(async (req, res) => {
       const detail = await referralsService.getReferralDetail(req.params.id as string);
       const user = req.user!;
-      const isHospitalOnly =
-        user.roles.includes('HOSPITAL_REPRESENTATIVE') &&
-        !user.roles.includes('ADMIN') &&
-        !user.roles.includes('CONTROL_ROOM_OPERATOR') &&
-        !user.roles.includes('EMERGENCY_COORDINATOR');
-
-      if (isHospitalOnly && user.hospitalId !== detail.hospitalId) {
+      if (isHospitalOnlyUser(user) && user.hospitalId !== detail.hospitalId) {
         throw AppError.forbidden('Access restricted to referrals for your hospital', 'RESOURCE_SCOPE_DENIED');
       }
       sendSuccess(req, res, detail, 200);
@@ -235,6 +290,10 @@ export function createReferralsRouter(
     validateRequest({ params: uuidIdParam }),
     asyncHandler(async (req, res) => {
       const detail = await referralsService.getReferralDetail(req.params.id as string);
+      const user = req.user!;
+      if (isHospitalOnlyUser(user) && user.hospitalId !== detail.hospitalId) {
+        throw AppError.forbidden('Access restricted to referrals for your hospital', 'RESOURCE_SCOPE_DENIED');
+      }
       sendSuccess(req, res, detail.events, 200);
     }),
   );
@@ -245,6 +304,14 @@ export function createReferralsRouter(
     validateRequest({ body: createReferralBodySchema }),
     asyncHandler(async (req, res) => {
       const created = await referralsService.createReferral(req.body, extractActor(req));
+      onWorkflowEvent?.({
+        type: 'referral:created',
+        incidentId: created.incidentId,
+        hospitalId: created.hospitalId,
+        referralId: created.id,
+        status: created.status,
+        timestamp: new Date().toISOString(),
+      });
       sendSuccess(req, res, created, 201);
     }),
   );
@@ -252,13 +319,21 @@ export function createReferralsRouter(
   router.post(
     '/:id/send',
     requireRoles('EMERGENCY_COORDINATOR'),
-    validateRequest({ params: uuidIdParam }),
+    validateRequest({ params: uuidIdParam, body: sendReferralBodySchema }),
     asyncHandler(async (req, res) => {
       const updated = await referralsService.sendReferral(
         req.params.id as string,
-        typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+        req.body?.notes,
         extractActor(req),
       );
+      onWorkflowEvent?.({
+        type: 'referral:sent',
+        incidentId: updated.incidentId,
+        hospitalId: updated.hospitalId,
+        referralId: updated.id,
+        status: updated.status,
+        timestamp: new Date().toISOString(),
+      });
       sendSuccess(req, res, updated, 200);
     }),
   );
@@ -274,6 +349,14 @@ export function createReferralsRouter(
         extractActor(req),
         req.user!.hospitalId,
       );
+      onWorkflowEvent?.({
+        type: 'referral:responded',
+        incidentId: updated.incidentId,
+        hospitalId: updated.hospitalId,
+        referralId: updated.id,
+        status: updated.status,
+        timestamp: new Date().toISOString(),
+      });
       sendSuccess(req, res, updated, 200);
     }),
   );
@@ -289,6 +372,14 @@ export function createReferralsRouter(
         req.body.reason,
         extractActor(req),
       );
+      onWorkflowEvent?.({
+        type: 'referral:withdrawn',
+        incidentId: updated.incidentId,
+        hospitalId: updated.hospitalId,
+        referralId: updated.id,
+        status: updated.status,
+        timestamp: new Date().toISOString(),
+      });
       sendSuccess(req, res, updated, 200);
     }),
   );
@@ -299,17 +390,29 @@ export function createReferralsRouter(
 export function createTransfersRouter(
   referralsService: ReferralsService,
   authenticate: RequestHandler,
+  onWorkflowEvent?: (event: WorkflowRealtimeEvent) => void,
 ): Router {
   const router = Router();
   router.use(authenticate);
 
   router.get(
     '/',
+    requireRoles(
+      'ADMIN',
+      'CONTROL_ROOM_OPERATOR',
+      'EMERGENCY_COORDINATOR',
+      'HOSPITAL_REPRESENTATIVE',
+    ),
     asyncHandler(async (req, res) => {
+      const user = req.user!;
+      const toHospitalId = isHospitalOnlyUser(user)
+        ? (user.hospitalId ?? undefined)
+        : typeof req.query.toHospitalId === 'string'
+          ? req.query.toHospitalId
+          : undefined;
       const rows = await referralsService.listTransfers({
         incidentId: typeof req.query.incidentId === 'string' ? req.query.incidentId : undefined,
-        toHospitalId:
-          typeof req.query.toHospitalId === 'string' ? req.query.toHospitalId : undefined,
+        toHospitalId,
       });
       sendSuccess(req, res, rows, 200);
     }),
@@ -321,6 +424,14 @@ export function createTransfersRouter(
     validateRequest({ body: createTransferBodySchema }),
     asyncHandler(async (req, res) => {
       const created = await referralsService.createTransfer(req.body, extractActor(req));
+      onWorkflowEvent?.({
+        type: 'transfer:updated',
+        incidentId: created.incidentId,
+        hospitalId: created.toHospitalId,
+        referralId: created.referralId,
+        status: created.status,
+        timestamp: new Date().toISOString(),
+      });
       sendSuccess(req, res, created, 201);
     }),
   );
@@ -335,6 +446,14 @@ export function createTransfersRouter(
         req.body,
         extractActor(req),
       );
+      onWorkflowEvent?.({
+        type: 'transfer:updated',
+        incidentId: updated.incidentId,
+        hospitalId: updated.toHospitalId,
+        referralId: updated.referralId,
+        status: updated.status,
+        timestamp: new Date().toISOString(),
+      });
       sendSuccess(req, res, updated, 200);
     }),
   );

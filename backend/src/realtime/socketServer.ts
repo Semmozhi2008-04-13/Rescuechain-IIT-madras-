@@ -239,3 +239,76 @@ export function emitAmbulanceLocationUpdated(
   }
   io.to(rooms).emit('ambulance:location_updated', event);
 }
+
+export interface IncidentRealtimeEvent {
+  type:
+    | 'incident:created'
+    | 'incident:status_changed'
+    | 'ambulance:assigned'
+    | 'assignment:status_changed';
+  incidentId: string;
+  incidentCode?: string;
+  ambulanceId?: string | null;
+  previousAmbulanceId?: string | null;
+  hospitalId?: string | null;
+  assignmentId?: string;
+  status?: string;
+  fromStatus?: string | null;
+  toStatus?: string;
+  severityLevel?: string;
+  isSimulated?: boolean;
+  timestamp: string;
+}
+
+/**
+ * Broadcasts committed incident and assignment lifecycle events ONLY to authorised rooms.
+ */
+export function emitIncidentRealtimeEvent(
+  io: SocketIOServer,
+  event: IncidentRealtimeEvent,
+): void {
+  const rooms = new Set<string>(['control-room', 'coordinators', `incident:${event.incidentId}`]);
+  if (event.ambulanceId) {
+    rooms.add(`ambulance:${event.ambulanceId}`);
+  }
+  if (event.previousAmbulanceId) {
+    rooms.add(`ambulance:${event.previousAmbulanceId}`);
+  }
+  if (event.hospitalId) {
+    rooms.add(`hospital:${event.hospitalId}`);
+  }
+  io.to([...rooms]).emit(event.type, event);
+}
+
+export interface WorkflowRealtimeEvent {
+  type:
+    | 'clinical_requirement:submitted'
+    | 'verification:recorded'
+    | 'recommendation:generated'
+    | 'referral:created'
+    | 'referral:sent'
+    | 'referral:responded'
+    | 'referral:withdrawn'
+    | 'destination:selected'
+    | 'transfer:updated';
+  incidentId: string;
+  hospitalId?: string | null;
+  referralId?: string | null;
+  status?: string;
+  timestamp: string;
+}
+
+/**
+ * Broadcasts committed clinical, verification, recommendation, referral, destination,
+ * and transfer workflow events ONLY to authorised rooms.
+ */
+export function emitWorkflowRealtimeEvent(
+  io: SocketIOServer,
+  event: WorkflowRealtimeEvent,
+): void {
+  const rooms = new Set<string>(['control-room', 'coordinators', `incident:${event.incidentId}`]);
+  if (event.hospitalId) {
+    rooms.add(`hospital:${event.hospitalId}`);
+  }
+  io.to([...rooms]).emit(event.type, event);
+}

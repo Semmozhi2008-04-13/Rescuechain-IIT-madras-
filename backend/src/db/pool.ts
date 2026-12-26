@@ -1,4 +1,6 @@
 
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { Pool, type PoolClient, type PoolConfig } from 'pg';
 import type { Logger } from 'pino';
 import type { AppEnv } from '../config/env';
@@ -11,6 +13,27 @@ export interface DatabaseHealthStatus {
   error?: string;
 }
 
+function buildSslConfig(env: AppEnv): PoolConfig['ssl'] {
+  if (!env.DB_SSL) {
+    return false;
+  }
+
+  if (env.DB_SSL_CA_PATH) {
+    const resolvedCaPath = path.resolve(env.DB_SSL_CA_PATH);
+    if (!existsSync(resolvedCaPath)) {
+      throw new Error(
+        `Configured DB_SSL_CA_PATH file does not exist: ${resolvedCaPath}`,
+      );
+    }
+    return {
+      rejectUnauthorized: true,
+      ca: readFileSync(resolvedCaPath, 'utf8'),
+    };
+  }
+
+  return { rejectUnauthorized: true };
+}
+
 export function createPoolConfig(env: AppEnv): PoolConfig {
   return {
     connectionString: env.DATABASE_URL,
@@ -18,9 +41,7 @@ export function createPoolConfig(env: AppEnv): PoolConfig {
     max: env.DB_POOL_MAX,
     idleTimeoutMillis: env.DB_IDLE_TIMEOUT_MS,
     connectionTimeoutMillis: env.DB_CONNECTION_TIMEOUT_MS,
-    ssl: env.DB_SSL
-      ? { rejectUnauthorized: false }
-      : false,
+    ssl: buildSslConfig(env),
   };
 }
 
@@ -87,10 +108,7 @@ export async function checkDatabaseConnection(
       latencyMs: Date.now() - start,
       postgisAvailable: false,
       postgisVersion: null,
-      error:
-        error instanceof Error
-          ? `${sanitizeDbErrorMessage(error)}: ${error.message}`
-          : sanitizeDbErrorMessage(error),
+      error: sanitizeDbErrorMessage(error),
     };
   }
 }

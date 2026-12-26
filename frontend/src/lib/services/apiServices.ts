@@ -10,6 +10,7 @@ import type {
   HospitalSummary,
   IncidentDetail,
   IncidentSummary,
+  OverpassSearchResult,
   RecommendationRunResult,
   ReferralDetail,
   ReferralRecord,
@@ -40,8 +41,8 @@ export const incidentsService = {
     landmark?: string | null;
     callerSummary?: string | null;
     patientCount: number;
-    patientAgeGroup?: 'NEONATE' | 'INFANT' | 'CHILD' | 'ADULT' | 'ELDERLY' | 'UNKNOWN' | null;
-    patientSexCode?: 'MALE' | 'FEMALE' | 'OTHER' | 'UNKNOWN' | null;
+    patientAgeGroup?: 'NEONATE' | 'INFANT' | 'PEDIATRIC' | 'ADULT' | 'ELDERLY' | 'UNKNOWN' | null;
+    patientSexCode?: 'F' | 'M' | 'O' | 'UNKNOWN' | null;
     isSimulated?: boolean;
   }): Promise<IncidentDetail> {
     const res = await apiClient.post<ApiEnvelope<IncidentDetail>>('/incidents', payload);
@@ -74,6 +75,18 @@ export const incidentsService = {
   ): Promise<AssignmentRecord> {
     const res = await apiClient.patch<ApiEnvelope<AssignmentRecord>>(
       `/assignments/${assignmentId}/status`,
+      { status, ...(reason ? { reason } : {}) },
+    );
+    return res.data.data;
+  },
+
+  async updateStatus(
+    incidentId: string,
+    status: string,
+    reason?: string,
+  ): Promise<IncidentDetail> {
+    const res = await apiClient.patch<ApiEnvelope<IncidentDetail>>(
+      `/incidents/${incidentId}/status`,
       { status, ...(reason ? { reason } : {}) },
     );
     return res.data.data;
@@ -219,6 +232,18 @@ export const hospitalsService = {
     return res.data.data;
   },
 
+  async discoverOsmNearby(
+    lat: number,
+    lng: number,
+    radiusMeters = 10000,
+  ): Promise<OverpassSearchResult> {
+    const res = await apiClient.get<ApiEnvelope<OverpassSearchResult>>('/hospitals/osm-nearby', {
+      params: { lat, lng, radiusMeters },
+      timeout: 15_000,
+    });
+    return res.data.data;
+  },
+
   async create(payload: {
     code: string;
     name: string;
@@ -340,6 +365,33 @@ export const adminService = {
     const res = await apiClient.get<ApiEnvelope<AuditLogRecord[]>>('/audit-logs', {
       params: { page: 1, limit: 50, ...params },
     });
+    return res.data.data;
+  },
+};
+
+export interface DemoSimulatorStatus {
+  running: boolean;
+  tickCount: number;
+  intervalMs: number;
+  lastTickAt: string | null;
+  activeAmbulanceCount: number;
+}
+
+export const demoSimulatorService = {
+  async status(): Promise<DemoSimulatorStatus> {
+    const res = await apiClient.get<ApiEnvelope<DemoSimulatorStatus>>('/demo-simulator/status');
+    return res.data.data;
+  },
+  async start(): Promise<DemoSimulatorStatus> {
+    const res = await apiClient.post<ApiEnvelope<DemoSimulatorStatus>>('/demo-simulator/start');
+    return res.data.data;
+  },
+  async pause(): Promise<DemoSimulatorStatus> {
+    const res = await apiClient.post<ApiEnvelope<DemoSimulatorStatus>>('/demo-simulator/pause');
+    return res.data.data;
+  },
+  async reset(): Promise<DemoSimulatorStatus> {
+    const res = await apiClient.post<ApiEnvelope<DemoSimulatorStatus>>('/demo-simulator/reset');
     return res.data.data;
   },
 };

@@ -7,6 +7,9 @@ import { createCorsOptions } from './config/cors';
 import type { AppEnv } from './config/env';
 import type { DatabaseHealthStatus } from './db/pool';
 import type { AmbulanceLocationBroadcastEvent } from './modules/ambulances/ambulances.types';
+import { DemoSimulator, createDemoSimulatorRouter } from './realtime/demoSimulator';
+import type { IncidentLifecycleEvent } from './modules/incidents/incidents.service';
+import type { WorkflowRealtimeEvent } from './realtime/socketServer';
 import { createErrorHandler } from './middleware/errorHandler';
 import { notFoundHandler } from './middleware/notFoundHandler';
 import { createRateLimiter } from './middleware/rateLimiter';
@@ -61,6 +64,8 @@ export interface CreateAppOptions {
   dbPool: Pick<Pool, 'query'>;
   checkDb?: (pool: Pick<Pool, 'query'>) => Promise<DatabaseHealthStatus>;
   onLocationUpdated?: (event: AmbulanceLocationBroadcastEvent) => void;
+  onIncidentLifecycleEvent?: (event: IncidentLifecycleEvent) => void;
+  onWorkflowEvent?: (event: WorkflowRealtimeEvent) => void;
   /**
    * Optional mount point used by future feature modules or isolated tests.
    */
@@ -68,7 +73,16 @@ export interface CreateAppOptions {
 }
 
 export function createApp(options: CreateAppOptions): Express {
-  const { env, logger, dbPool, checkDb, onLocationUpdated, configureRoutes } = options;
+  const {
+    env,
+    logger,
+    dbPool,
+    checkDb,
+    onLocationUpdated,
+    onIncidentLifecycleEvent,
+    onWorkflowEvent,
+    configureRoutes,
+  } = options;
 
   const app = express();
 
@@ -182,6 +196,7 @@ export function createApp(options: CreateAppOptions): Express {
     ambulancesRepo,
     usersRepo,
     auditService,
+    onIncidentLifecycleEvent,
   );
   const incidentsController = new IncidentsController(incidentsService);
   const incidentScopeChecks = {
@@ -244,10 +259,18 @@ export function createApp(options: CreateAppOptions): Express {
       recommendationsService,
       referralsService,
       auditService,
+      onWorkflowEvent,
     }),
   );
-  apiRouter.use('/referrals', createReferralsRouter(referralsService, authenticate));
-  apiRouter.use('/transfers', createTransfersRouter(referralsService, authenticate));
+  apiRouter.use('/referrals', createReferralsRouter(referralsService, authenticate, onWorkflowEvent));
+  apiRouter.use('/transfers', createTransfersRouter(referralsService, authenticate, onWorkflowEvent));
+
+  // Controlled DEMO GPS simulator (disabled automatically when NODE_ENV === 'production')
+  const demoSimulator = new DemoSimulator(fullPool, logger, {
+    isProduction: env.NODE_ENV === 'production',
+    onLocationUpdated,
+  });
+  apiRouter.use('/demo-simulator', createDemoSimulatorRouter(demoSimulator, authenticate));
 
   // Extension hook for future domain modules
   configureRoutes?.(apiRouter);

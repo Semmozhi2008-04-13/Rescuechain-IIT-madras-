@@ -101,6 +101,36 @@ export interface HospitalSummary {
   isSimulated: boolean;
 }
 
+export interface OsmHospitalResult {
+  osmId: string;
+  osmType: 'node' | 'way' | 'relation';
+  name: string;
+  latitude: number;
+  longitude: number;
+  address: string;
+  phone: string | null;
+  website: string | null;
+  healthcareType: string | null;
+  emergencyTag: string | null;
+  specialties: string[];
+  openingHours: string | null;
+  straightLineDistanceMeters: number;
+  dataSource: 'OPENSTREETMAP_OVERPASS';
+  liveReadinessStatus: 'UNKNOWN';
+  requiresPhoneVerification: true;
+  disclaimer: string;
+}
+
+export interface OverpassSearchResult {
+  available: boolean;
+  cached: boolean;
+  radiusMeters: number;
+  attribution: string;
+  disclaimer: string;
+  hospitals: OsmHospitalResult[];
+  error?: string;
+}
+
 export interface HospitalDetail extends HospitalSummary {
   readinessNotice: 'NOT_VERIFIED_LIVE';
   contacts: Array<{

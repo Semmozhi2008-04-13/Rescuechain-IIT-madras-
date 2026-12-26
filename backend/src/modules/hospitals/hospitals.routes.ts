@@ -1,4 +1,5 @@
 import { Router, type RequestHandler } from 'express';
+import { z } from 'zod';
 import { requireHospitalScope, requireRoles } from '../../middleware/authorize';
 import { validateRequest } from '../../middleware/validate';
 import { asyncHandler } from '../../utils/asyncHandler';
@@ -37,6 +38,12 @@ export function createCapabilitiesRouter(
   return router;
 }
 
+const osmNearbyQuerySchema = z.object({
+  lat: z.coerce.number().min(-90).max(90).finite(),
+  lng: z.coerce.number().min(-180).max(180).finite(),
+  radiusMeters: z.coerce.number().int().min(500).max(50000).default(10000),
+});
+
 export function createHospitalsRouter(
   controller: HospitalsController,
   authenticate: RequestHandler,
@@ -50,12 +57,31 @@ export function createHospitalsRouter(
     asyncHandler(controller.list),
   );
 
-  // IMPORTANT: declare /nearby BEFORE /:id so Express doesn't match "nearby" as a UUID.
+  // IMPORTANT: declare /nearby and /osm-nearby BEFORE /:id so Express doesn't match them as UUIDs.
   router.get(
     '/nearby',
-    requireRoles('EMERGENCY_COORDINATOR', 'CONTROL_ROOM_OPERATOR', 'ADMIN'),
+    requireRoles(
+      'EMERGENCY_COORDINATOR',
+      'CONTROL_ROOM_OPERATOR',
+      'AMBULANCE_DRIVER',
+      'MEDICAL_STAFF',
+      'ADMIN',
+    ),
     validateRequest({ query: nearbyHospitalsQuerySchema }),
     asyncHandler(controller.discoverNearby),
+  );
+
+  router.get(
+    '/osm-nearby',
+    requireRoles(
+      'EMERGENCY_COORDINATOR',
+      'CONTROL_ROOM_OPERATOR',
+      'AMBULANCE_DRIVER',
+      'MEDICAL_STAFF',
+      'ADMIN',
+    ),
+    validateRequest({ query: osmNearbyQuerySchema }),
+    asyncHandler(controller.discoverOsmNearby),
   );
 
   router.get(

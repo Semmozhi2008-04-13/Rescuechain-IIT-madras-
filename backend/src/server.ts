@@ -8,6 +8,8 @@ import {
   closeSocketServer,
   createSocketServer,
   emitAmbulanceLocationUpdated,
+  emitIncidentRealtimeEvent,
+  emitWorkflowRealtimeEvent,
 } from './realtime/socketServer';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -52,6 +54,16 @@ async function bootstrap(): Promise<void> {
     onLocationUpdated: (event) => {
       if (ioRef) {
         emitAmbulanceLocationUpdated(ioRef, event);
+      }
+    },
+    onIncidentLifecycleEvent: (event) => {
+      if (ioRef) {
+        emitIncidentRealtimeEvent(ioRef, event);
+      }
+    },
+    onWorkflowEvent: (event) => {
+      if (ioRef) {
+        emitWorkflowRealtimeEvent(ioRef, event);
       }
     },
   });
