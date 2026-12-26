@@ -69,6 +69,7 @@ interface ProtectedShellProps {
   allowedRoles: readonly RoleCode[];
   title: string;
   subtitle?: string;
+  fullBleed?: boolean;
   children: ReactNode;
 }
 
@@ -76,6 +77,7 @@ export function ProtectedShell({
   allowedRoles,
   title,
   subtitle,
+  fullBleed = false,
   children,
 }: ProtectedShellProps) {
   const router = useRouter();
@@ -162,32 +164,51 @@ export function ProtectedShell({
         </Flex>
       </Box>
 
-      <Box maxW="7xl" mx="auto" px={{ base: 4, md: 6 }} py={6}>
-        {!permitted ? (
-          <Box p={6} bg="white" borderWidth="1px" borderColor="red.200" borderRadius="lg">
-            <Stack spacing={2}>
-              <Heading size="sm" color="red.700">
-                Access Denied
-              </Heading>
-              <Text fontSize="sm" color="gray.600">
-                Your current role does not permit access to {title}.
-              </Text>
-            </Stack>
+      {fullBleed ? (
+        !permitted ? (
+          <Box maxW="7xl" mx="auto" px={{ base: 4, md: 6 }} py={6}>
+            <Box p={6} bg="white" borderWidth="1px" borderColor="red.200" borderRadius="lg">
+              <Stack spacing={2}>
+                <Heading size="sm" color="red.700">
+                  Access Denied
+                </Heading>
+                <Text fontSize="sm" color="gray.600">
+                  Your current role does not permit access to {title}.
+                </Text>
+              </Stack>
+            </Box>
           </Box>
         ) : (
-          <Stack spacing={5}>
-            <Box>
-              <Heading size="md">{title}</Heading>
-              {subtitle && (
-                <Text fontSize="sm" color="gray.600" mt={1}>
-                  {subtitle}
+          <Box w="full">{children}</Box>
+        )
+      ) : (
+        <Box maxW="7xl" mx="auto" px={{ base: 4, md: 6 }} py={6}>
+          {!permitted ? (
+            <Box p={6} bg="white" borderWidth="1px" borderColor="red.200" borderRadius="lg">
+              <Stack spacing={2}>
+                <Heading size="sm" color="red.700">
+                  Access Denied
+                </Heading>
+                <Text fontSize="sm" color="gray.600">
+                  Your current role does not permit access to {title}.
                 </Text>
-              )}
+              </Stack>
             </Box>
-            {children}
-          </Stack>
-        )}
-      </Box>
+          ) : (
+            <Stack spacing={5}>
+              <Box>
+                <Heading size="md">{title}</Heading>
+                {subtitle && (
+                  <Text fontSize="sm" color="gray.600" mt={1}>
+                    {subtitle}
+                  </Text>
+                )}
+              </Box>
+              {children}
+            </Stack>
+          )}
+        </Box>
+      )}
     </Box>
   );
 }

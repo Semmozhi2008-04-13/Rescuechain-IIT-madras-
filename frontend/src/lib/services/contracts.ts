@@ -29,11 +29,36 @@ export interface IncidentSummary {
   latitude: number;
   longitude: number;
   addressSummary: string;
+  landmark?: string | null;
+  callerSummary?: string | null;
   patientCount: number;
+  patientAgeGroup?: string | null;
+  patientSexCode?: string | null;
   selectedHospitalId: string | null;
   selectedReferralId: string | null;
   isSimulated: boolean;
   createdAt: string;
+}
+
+export interface ClinicalRequirementRecord {
+  id: string;
+  incidentId: string;
+  versionNumber: number;
+  isCurrent: boolean;
+  authorRoleCode: string;
+  consciousnessLevel: string;
+  airwayConcern: boolean;
+  oxygenRequired: boolean;
+  ventilatorLikelyNeeded: boolean;
+  stabilizationNotes: string | null;
+  clinicalSummary: string | null;
+  createdAt: string;
+  requiredCapabilities: Array<{
+    capabilityId: string;
+    capabilityCode?: string;
+    capabilityName?: string;
+    priority: 'MANDATORY' | 'PREFERRED';
+  }>;
 }
 
 export interface AssignmentRecord {

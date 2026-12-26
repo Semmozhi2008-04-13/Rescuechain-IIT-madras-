@@ -5,6 +5,7 @@ import type {
   AuditLogRecord,
   AuthUser,
   CapabilityCatalogItem,
+  ClinicalRequirementRecord,
   HospitalDetail,
   HospitalSummary,
   IncidentDetail,
@@ -36,7 +37,11 @@ export const incidentsService = {
     latitude: number;
     longitude: number;
     addressSummary: string;
+    landmark?: string | null;
+    callerSummary?: string | null;
     patientCount: number;
+    patientAgeGroup?: 'NEONATE' | 'INFANT' | 'CHILD' | 'ADULT' | 'ELDERLY' | 'UNKNOWN' | null;
+    patientSexCode?: 'MALE' | 'FEMALE' | 'OTHER' | 'UNKNOWN' | null;
     isSimulated?: boolean;
   }): Promise<IncidentDetail> {
     const res = await apiClient.post<ApiEnvelope<IncidentDetail>>('/incidents', payload);
@@ -72,6 +77,16 @@ export const incidentsService = {
       { status, ...(reason ? { reason } : {}) },
     );
     return res.data.data;
+  },
+
+  async getClinicalRequirements(incidentId: string): Promise<ClinicalRequirementRecord | null> {
+    const res = await apiClient.get<
+      ApiEnvelope<{ current?: ClinicalRequirementRecord | null } | ClinicalRequirementRecord | null>
+    >(`/incidents/${incidentId}/clinical-requirements`);
+    const data = res.data.data;
+    if (!data) return null;
+    if (typeof data === 'object' && 'current' in data) return data.current ?? null;
+    return data as ClinicalRequirementRecord;
   },
 
   async submitClinicalRequirements(

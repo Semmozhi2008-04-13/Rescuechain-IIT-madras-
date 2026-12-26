@@ -5,8 +5,8 @@ export default function ControlRoomPage() {
   return (
     <ProtectedShell
       allowedRoles={['CONTROL_ROOM_OPERATOR', 'ADMIN']}
-      title="Control Room Dashboard"
-      subtitle="Incident intake, ambulance availability, assignment dispatch, and live OpenStreetMap tracking."
+      title="Control Room"
+      fullBleed
     >
       <ControlRoomDashboard />
     </ProtectedShell>
